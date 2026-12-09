@@ -1,0 +1,195 @@
+# Engine notes: the Rust/WASM client (December 2026)
+
+Findings from reading the live client on 2026-12-09: `js/shellshock.js?1796325239`
+(892 KB, client version `4c1ea8c4e`), `rust/worker.js` (22 KB), `rust/pkg/render.js`
+(the wasm-bindgen glue, 90 KB, unminified with Rust doc comments) and `js/home.js`
+(Vue UI). This was **static reading only**: nothing was run. Items marked
+**[verify]** still need a live check (see `tools/ss-probe.user.js`).
+
+Minified names (`Oe`, `ge`, `ir` …) change with every build. Never match on them;
+match on string literals, message names and the wasm-bindgen method names, which
+are stable API.
+
+## Big picture
+
+```
+page (shellshock.js)                     rust/worker.js (Web Worker, module)
+────────────────────                     ───────────────────────────────────
+Match UI class  "Oe"  ──postMessage──▶   Engine host "ge"/Engine
+  (HUD, kill feed, pause menu,              owns the WebGL2 OffscreenCanvas,
+   pointer lock, key/mouse input)           the game WebSocket, and the wasm
+                       ◀──postMessage──     `Game` object (render.js)
+       ["frame", id, dt, eventsJSON, hudJSON, rosterJSON, frames]
+```
+
+- The page creates `new Worker("rust/worker.js?<ver>", {type:"module"})`, transfers a
+  canvas to it, and from then on only exchanges messages.
+- **Fallback:** if `Worker`, `OffscreenCanvas` or `HTMLCanvasElement.prototype.transferControlToOffscreen`
+  is missing, or the worker reports `noGl`/`noWasm`, the same host class runs **on the
+  page** (`startLocal`). That path is real, shipped code.
+- The old `script.textContent` interception is useless now: `shellshock.js` is a plain
+  `<script>` added by `Loader.loadJS`, and all physics lives in wasm. **No source
+  patching.** Everything below is done by observing messages or calling public
+  wasm-bindgen methods.
+
+## The wasm `Game` object (render.js)
+
+Created by the host as `new Game(gl, mapJson, mapGlb, lightmap, catalogJson, itemsJson, eggGlb)`.
+Relevant methods (names are stable, from wasm-bindgen):
+
+| Method | What its doc comment says |
+| --- | --- |
+| `frame(now_ms, w, h)` | "Runs the ticks due by `now_ms`, then draws (at a width or height of 0, doesn't)." |
+| `hud()` | HUD JSON every frame. **`positions` is every player's `[id, x, y, z]`, flat**; `me` is our id. |
+| `events()` | JSON array of `{t: …}` events since the last call. **Draining**: only the host may call it. |
+| `roster()` / `roster_version()` | player list, kill feed, chat |
+| `play_offline(x, y, z, yaw, pitch, class)` | map-editor test: one-player FFA, spawned at the editor camera (`x,y,z` in map cells; **feet 0.32 below**, centred in the cell). "A respawn request puts us back there looking where the camera looked." `yaw`/`pitch` = editor camera `rotation.y`/`.x`. |
+| `set_look(yaw, pitch)` | sets the view direction |
+| `command(json)` | UI requests: `{"t":"respawn"}`, `{"t":"pause"}`, `{"t":"removeFromPlay"}`, … |
+| `request_respawn()`, `set_auto_respawn(on)` | respawn control (the page turns auto-respawn off) |
+| `set_pointer_lock(b)`, `pointer_locked()` | input counts only while locked |
+| `key_down/key_up/mouse_*/set_controls/press` | input |
+
+`GameFinalization.register(this, ptr, this)` runs in the constructor, so wrapping
+`FinalizationRegistry.prototype.register` before render.js loads hands us every `Game`
+object **if the engine runs on the page** (not inside the worker).
+
+`globalThis.testHooks`: both host copies answer `["ask", reqId, hookName, …args]` with
+`testHooks[hookName](host, …args)`. It's a dev hook. We can't define globals inside
+the stock worker, so it's only useful on the page or in a worker we load ourselves.
+
+## Ticks and timing
+
+- The page constant `we = 1e3/30` still exists, so **ticks are still 30 Hz** (used by
+  the page for King-of-the-Coop progress and streak badge timers).
+- Ticks run inside `Game.frame(now_ms)`, called from the host's `requestAnimationFrame`
+  loop (or a 1 s idle timer). Several ticks can run in one call after a stall.
+- After each `frame()` the host calls `events()` and posts a `frame` message with
+  `hud()`. Only **one frame message is in flight**: the next is posted when the page
+  replies `frameSeen`. So the page sees the HUD **once per render frame at best,
+  never once per tick**.
+- **[verify]** Is `hud().positions` the last tick's position or a render-interpolated one?
+  Does the HUD include a tick counter or game clock? If yes, we get tick timing for free
+  even in worker mode.
+
+### Getting tick-accurate positions offline (options)
+
+1. **Run the engine on the page** for offline games only: delete
+   `HTMLCanvasElement.prototype.transferControlToOffscreen` at document-start on the
+   offline page, so the engine takes its built-in `startLocal` path. Capture `Game`
+   through `FinalizationRegistry.register`, and wrap `Game.prototype.frame`: step
+   `frame(t, 0, 0)` one tick period at a time (no drawing), read `hud()` after each step,
+   then make the real `frame(now, w, h)` call to draw. Tick-exact, lag-proof, simple.
+   Cost: rendering moves to the main thread (FPS **[verify]**).
+2. **Load the worker ourselves**: replace `new Worker(url)` with a module worker
+   from a Blob that installs the same `Game.prototype.frame` wrapper, then
+   `import()`s the real `worker.js`. Keeps the game off the main thread. More moving
+   parts (CSP on blob workers **[verify]**, custom messages back to the page).
+3. **Per-frame HUD only** (no engine changes): interpolate between frame samples.
+   Accuracy limited to the render frame unless the HUD has a tick/clock field.
+
+Recommendation: option 1 for offline parkour, keeping option 3 as the fallback when
+a hook is missing.
+
+## Offline test mode (`?testMap`)
+
+`parsedUrl.query.testMap` still sets the test flag. Then the page:
+
+```js
+Ta.x/y/z/pitch/yaw = query.x/y/z/pitch/yaw;  vueApp.gameJoined(0,0); vueApp.setInGame(true);
+const stubSocket = {readyState: OPEN, send(){}, close(){}, …};
+let lm = []; try { lm = JSON.parse(localStorage.getItem("lightmap")) || [] } catch {}
+ir = new Oe(host, stubSocket, {
+  mapJson: localStore.getItem("mapBackup"),
+  lightmap: new Uint8Array(lm),
+  start: [x, y, z, yaw, pitch].map(Number),
+});
+```
+
+- **The `mapBackup` / `lightmap` trick still works unchanged**: `localStore` is a wrapper
+  over `localStorage` (`storageFactory(() => localStorage)` in index.html), and the lightmap
+  is still a JSON byte array. Our `Storage.prototype.getItem` hook serves both.
+- The start reaches the wasm as `play_offline(x, y, z, yaw, pitch, classIdx)`. **Spawn facing is
+  now a real parameter**, so the old `get_yaw_pitch`/`reset_yaw_pitch` wrapping is obsolete.
+  Feet = `y − 0.32`, so to stand at `cell.y + 0.05` pass `y = cell.y + 0.37`. The yaw
+  convention (which way `yaw = 0` faces) is **[verify]**.
+- Play → `extern.respawn` → `requestRespawn()`: sends `{"t":"respawn"}`, requests pointer
+  lock (**with the NotSupportedError retry built in now**) and calls `vueApp.setPause(false)`.
+  Both old fixes (Linux pointer lock, menu left over the game) look **fixed upstream** **[verify]**.
+- Esc (pointer lock lost) → `removePlayerFromGame()`: `{"t":"pause"}` after 100 ms, a respawn
+  countdown of **5 s (10 s if the ad-blocker check trips)**, and `removeFromPlay` after 3 s.
+  So after Esc, Play may be greyed out for 5–10 s offline. **[verify]**
+- `extern.leaveGame` in test mode now closes the stub socket fine (it has `close()`) and goes
+  back to the home UI, but the URL keeps `?testMap…`. Keep our override that reloads the plain page.
+- Restarting without the menu and moving the spawn (F7) have no obvious API. Candidates
+  **[verify]**: `command({"t":"removeFromPlay"})` + `command({"t":"respawn"})`; calling
+  `play_offline()` again with a new position; `set_look()` for facing after respawn.
+
+## Pause, pointer lock, respawn (online and offline)
+
+- `pointerlockchange` → `Game.set_pointer_lock(locked)`. Losing the lock while in play
+  pauses as above. The page tracks paused state via `vueApp.setPause(bool)`; `body:has(.is-paused)`
+  still exists in home.js.
+- `respawned` events with `me: true` call `onRespawnMe()` → `resumeGame()`.
+- Death (`killed` with `isMeVictim`) → `setPaused(true)` and a respawn countdown.
+
+## Old UI hooks: still present
+
+| Hook | Status |
+| --- | --- |
+| `extern.play(opts)` with `opts.playType`, `opts.mapIdx` | present (`window.extern = {play: …}`) |
+| `vueApp.playTypes` / `vueData.playTypes` `{joinPublic, createPrivate, joinPrivate}` | present |
+| `vueData.maps` (`filename`, `hash`) | present |
+| `extern.applyUiSettings(settingsUi, original)` | present; it now writes every `controls.keyboard.game` entry into the saved controls, our extra `ssoReset` row included (harmless, as before) |
+| `vueData.settingsUi.togglers.misc` (`{id, locKey, value}`), `controls.keyboard.game` (`{id, side, locKey, value:{code,label}}`) | present, same shape |
+| `vueApp.setPause` | present |
+| `extern.leaveGame`, `extern.respawn` | present |
+| `#shellStreakContainer` (+ `#shellStreakCaptionStreak`), `#playerList`, `#teamScores`, `#chw-home`, `#chw-game-screen` | present in home.js templates |
+| `hands.setEnabled` patch, tick patch, respawn patch, pointer-lock patch | **gone** (engine is wasm) |
+
+## Public lobbies: what the page learns, and when
+
+Everything arrives in `frame` messages from the worker (or the local host), as the
+events JSON (`events()`), parsed by the page with a key-renaming reviver
+(`players→roster`, `playing→inPlay`, `score→points`, … see the `Ce` map). Event fields
+used by the page:
+
+| Event `t` | Fields | Meaning |
+| --- | --- | --- |
+| `respawned` | `me` (bool), … | a player (us when `me`) spawned. Server-confirmed. |
+| `killed` | `killer`, `killed` (ids), `isMeKiller`, `isMeVictim`, `killerStreak`, `victimDmgType`, `respawnSeconds`, `killerName`, `killedName` | a kill. `killerStreak` is the server's streak count after this kill. |
+| `shellStreak` | `me`, `streak` (reward id), `on` | streak reward on/off |
+| `paused`, `playerAdded`, `playerRemoved`, `teamChanged`, `gameReset`, `forcePause`, `chat`, `ping` (`ms`), … | | |
+
+The HUD JSON also has `me`, `inPlay`, `ready`, `hp`, `teamScore`, `streaks`, `spectating`,
+`positions`, … (full key list **[verify]**).
+
+**How we'd observe it (read-only):** wrap the `Worker` constructor at document-start; for
+the `rust/worker.js` instance, add our own `message` listener. The page's handler and
+every message stay untouched and in order; we parse a copy of the events string. Only
+our own `respawned` (`me`) and `killed` (`isMeKiller` / `isMeVictim`) events are used.
+`positions` of other players are never read. If the engine fell back to the page (no
+worker), there's no message to observe. Fallback: wrap `vueApp.shellIngameNotification`
+(type 0 = we killed someone, type 1 = we died) and `vueApp.bestStreakUpdate`.
+
+### Latency of kill timestamps
+
+A kill timestamp is `performance.now()` on the page when the `frame` message carrying the
+`killed` event arrives. Path: server decides the kill → WebSocket (into the worker) →
+`Game.receive` → the next `frame()`/`events()` on the worker's animation frame (≤ 1 render
+frame, ~7–17 ms) → `postMessage` to the page (< 1 ms, but the page must have replied
+`frameSeen`, so a busy main thread can add a frame). The spawn (`respawned`) goes through
+the **same path**, so the constant part of the network delay cancels between spawn and
+Nth kill; what's left is network **jitter** plus up to ~1–2 render frames on each end. Expect
+roughly ±20–50 ms on a decent connection, more on a bad one. Record ping (`ping` events)
+in the run log so a verifier can judge.
+
+The timing source should stay swappable: worker message arrival (default), `vueApp`
+notification hooks (fallback), or a future server-time field if the HUD has one.
+
+## Physics facts to re-verify
+
+Old engine: position = feet; egg hitbox 0.5 wide × 0.6 tall; spawn cells → stand at cell
+y + 0.05; forward = (−sin yaw, −cos yaw). New: `play_offline` documents "feet 0.32 below
+the camera, centred in the cell", which matches the old `respawn(x+.5, y−.32, z+.5)`. So the
+coordinate system is very likely unchanged. Hitbox size and HUD position semantics: **[verify]**.

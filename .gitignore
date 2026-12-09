@@ -1,0 +1,6 @@
+# LibreOffice/editor lock files
+.~lock.*#
+# Dev loader (has a local file path)
+dev/
+# Probe reports
+ss-probe-*.json
