@@ -23,7 +23,7 @@ Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. 
 
 - The timer replaces the best-streak counter and starts when you spawn.
 - Times count physics ticks (the game runs 30 per second), so lag or FPS drops can't change your time. Splits and the finish are interpolated within each tick, so they're accurate to the millisecond.
-- **Splits panel:** top left, under the timer. It shows each segment, your time vs your PB, and the split time. Green means ahead, red means behind, and gold marks your best-ever segment. The footer shows Sum of Best and your PB. The "reset" link (click it while paused) clears the current map's records.
+- **Splits panel:** top left, in place of the leaderboard (offline, it would only show you). It shows each segment, your time vs your PB, and the split time. Green means ahead, red means behind, and gold marks your best-ever segment. The footer shows Sum of Best and your PB. The "reset" link (click it while paused) clears the current map's records.
 - PBs, best segments and attempt counts are saved per map in your browser. A best segment counts the moment you split, even if you reset before finishing.
 
 | Map | Splits | Finish |
@@ -45,19 +45,19 @@ Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. 
 
 ## Public-game records
 
-In public games, a splits panel appears at the top right, under the FPS/ping box.
+In public games, a records panel appears at the top right, under the FPS/ping box. It has one row per record (**Fastest 10 killstreak**, **Fastest 20 killstreak**) and a big timer for your current life.
 
-- **Each life is an attempt.** The clock starts when the server says you spawned. Every kill in that life is a split ("Kill 1", "Kill 2", …). The record finishes on your 10th or 20th kill.
+- **Each life is an attempt.** The clock starts when the server says you spawned. All rows run together, and each row's time stops on that record's kill: your 10th kill stops Fastest 10, while Fastest 20 and the life timer keep going.
+- While a row is running, the middle column shows how far you are from your PB (green: still under it). A finished row shows your time vs your PB, in gold if it's a new PB. Between lives, each row shows your PB.
 - **Dying ends the attempt**, and so does pausing (leaving play). A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
-- Both records run at the same time. The panel shows one at a time.
 - Every game mode counts for now. Per-mode records are planned.
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
 | Control | Action |
 | --- | --- |
-| F7 | Switch record (Fastest 10 / Fastest 20) |
-| F8 | Compare against PB splits or best segments |
 | F9 | Show or hide the panel |
+
+Hover a row to see its PB and how many lives finished it. The "reset" link (while paused) clears all killstreak records.
 
 **Is it safe to use in real matches?** In public games the script only *watches* the messages the game already sends to your browser, and only uses your own spawn, kill and death events. It doesn't change, delay or send anything, and it doesn't show anything the game doesn't already show you.
 
@@ -66,7 +66,7 @@ In public games, a splits panel appears at the top right, under the FPS/ping box
 Everything is stored in your browser's localStorage for shellshock.io:
 
 - `ssoSplits:<map>`: parkour PB, best segments and attempts per map, plus the PB run's event log
-- `ssrRecord:ks10` / `ssrRecord:ks20`: the same for the public records
+- `ssrRecord:ks10` / `ssrRecord:ks20`: PB and attempts for the public records, plus the PB life's kill log
 - `ssrRuns:<map>` / `ssrRuns:public`: logs of the last 100 runs or lives (version, map, mode, start, each split or kill with its tick or time, ping). These are for a future verification tool.
 
 ## How it works

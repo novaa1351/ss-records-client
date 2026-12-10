@@ -39,12 +39,19 @@ function lobby(store = {}) {
         assert(L.pub.life.kills.length === 0, "other players' kills are ignored");
         for (let k = 1; k <= 12; k++) L.kill(1000 + 500 * k, k);
         const r10 = L.rec('ks10').sp.run, r20 = L.rec('ks20').sp.run;
-        assert(r10.state === 'finished' && close(r10.time, 5000) && r10.splits.length === 10, `Fastest 10 finishes on kill 10 at 5.000 (${r10.time})`);
-        assert(close(r10.splits[0], 500) && close(r10.splits[9], 5000), 'every kill is a split (Kill 1 = 0.500, Kill 10 = 5.000)');
-        assert(close(L.saved('ks10').pb[9], 5000) && L.saved('ks10').completed === 1, 'Fastest 10 PB saved');
-        assert(L.saved('ks10').pbLog && L.saved('ks10').pbLog.kills.length === 10, 'PB keeps its life log (10 kills)');
-        assert(r20.state === 'running' && r20.splits.length === 12, 'Fastest 20 still running after 12 kills');
-        assert(L.saved('ks20').best.slice(0, 12).every(b => close(b, 500)) && L.saved('ks20').best[12] === null, 'golds saved as you go (12 segments)');
+        assert(r10.state === 'finished' && close(r10.time, 5000) && r10.splits.length === 1, `Fastest 10 finishes on kill 10 at 5.000 (${r10.time})`);
+        assert(close(L.saved('ks10').pb[0], 5000) && L.saved('ks10').completed === 1, 'Fastest 10 PB saved');
+        assert(L.saved('ks10').pbLog && L.saved('ks10').pbLog.kills.length === 10 && !('spawnT' in L.saved('ks10').pbLog), 'PB keeps its life log (10 kills)');
+        assert(r20.state === 'running' && r20.splits.length === 0, 'Fastest 20 still running after 12 kills');
+
+        // The panel: one row per record; Fastest 10 stopped at 5.000, Fastest 20 and the life timer run on.
+        L.env.setTime(7600);
+        L.pub.render();
+        let rs = L.env.rows();
+        assert(rs.length === 2 && rs[0].name === 'Fastest 10 killstreak' && rs[1].name === 'Fastest 20 killstreak', `two rows, one per record (${rs.map(r => r.name)})`);
+        assert(rs[0].time === '5.000' && rs[0].tcls === 'gold' && rs[1].time === '6.600', `Fastest 10 frozen at 5.000, Fastest 20 live at 6.600 (${JSON.stringify(rs)})`);
+        assert(/sso-timer[^"]*"><span class="sso-kills">12 kills<\/span>6\.600/.test(L.env.panel()), 'life timer runs on (6.600) with the kill count');
+        assert(/sso-row sso-cur[^>]*><span class="sso-n">Fastest 20/.test(L.env.panel()), 'the record still in play is highlighted');
 
         L.die(8000);
         assert(r20.state === 'stopped' && close(r20.time, 7000), `death ends the life: Fastest 20 stopped at 7.000 (${r20.time})`);
@@ -59,8 +66,19 @@ function lobby(store = {}) {
         L.spawn(10000);
         assert(L.saved('ks10').attempts === 2 && L.saved('ks20').attempts === 2, 'every life is an attempt');
         for (let k = 1; k <= 10; k++) L.kill(10000 + 400 * k, k);
-        assert(close(L.saved('ks10').pb[9], 4000) && L.saved('ks10').completed === 2, 'faster life = new PB (4.000)');
-        assert(L.rec('ks10').sp.run.golds[0], 'faster segments are gold');
+        assert(close(L.saved('ks10').pb[0], 4000) && L.saved('ks10').completed === 2, 'faster life = new PB (4.000)');
+        L.pub.render();
+        rs = L.env.rows();
+        assert(rs[0].time === '4.000' && rs[0].cls === 'gold' && rs[0].delta === '−1.000', `new PB row is gold with −1.000 (${JSON.stringify(rs[0])})`);
+        assert(rs[1].delta === '' && rs[1].time === '4.000', `Fastest 20 (no PB yet): live time, no delta (${JSON.stringify(rs[1])})`);
+        L.die(15000);
+        L.pub.render();
+        rs = L.env.rows();
+        assert(rs[0].time === '4.000' && rs[1].time === '-' && /sso-ended/.test(L.env.panel()), `after death: this life's Fastest 10 stays, Fastest 20 back to its PB (-), life timer stopped (${JSON.stringify(rs)})`);
+        L.spawn(16000);
+        L.pub.render();
+        rs = L.env.rows();
+        assert(rs[0].delta === '−4.000' && rs[0].cls === 'ahead-lose' && rs[0].time === '0.000', `new life: Fastest 10 counts against its 4.000 PB (${JSON.stringify(rs[0])})`);
     }
 
     // ---------------- Pausing ends the life; respawn starts a new one
@@ -102,18 +120,15 @@ function lobby(store = {}) {
         L.rec('ks20').def.modes = null;
     }
 
-    // ---------------- Panel: window of rows, record switch, read-only keys
+    // ---------------- Panel: hides when we leave the match; F9; no warnings
     {
         const L = lobby();
         L.spawn(1000);
-        for (let k = 1; k <= 12; k++) L.kill(1000 + 500 * k, k);
-        L.env.fire('keydown', { key: 'F7', code: 'F7' });
-        assert(L.pub.rec().def.id === 'ks20' && L.store.ssrRecord === 'ks20', 'F7 switches to Fastest 20 (remembered)');
         L.pub.render();
-        const names = L.env.rows().map(r => r.name);
-        assert(names.length === 10 && names[names.length - 1] === 'Kill 20' && names.includes('Kill 13') && names.includes('Kill 12'),
-            `20 splits shown as a 10-row window around the current kill, plus Kill 20 (${names.join(', ')})`);
-        assert(/sso-timer/.test(L.env.panel()) && /Fastest 20 killstreak/.test(L.env.panel()), 'panel has the record name and a live timer');
+        assert(L.env.elements.ssoSplits.style.display === '', 'panel shows in a public match');
+        L.env.fire('keydown', { key: 'F9', code: 'F9' });
+        assert(L.env.elements.ssoSplits.style.display === 'none' && L.store.ssoShowSplits === '0', 'F9 hides it');
+        L.env.fire('keydown', { key: 'F9', code: 'F9' });
         L.env.setTime(1000 + 60000);
         L.pub.render();
         assert(L.env.elements.ssoSplits.style.display === 'none', 'panel hides when no game frames arrive (left the match)');

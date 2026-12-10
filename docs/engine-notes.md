@@ -282,3 +282,14 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
   copy of each `frame` message (`hud.game`, `hud.inPlay`, own events only). Nothing else.
 - Debug handles in the console: `__ssr.eng` (offline: `ticks`, `resyncs`, `home`), `__ssr.pk`,
   `__ssr.pub` (public: `life`, `recs`).
+
+## Live test of v3.0.0 (2026-12-10)
+
+- Offline launch, facing, Reset Run, F6, F7 (incl. the re-join event filter), F8/F9 and saving all
+  worked. **F7's re-join keeps us in play, and the next respawn goes to the new start (verified).**
+- **The timer never started:** a respawn from the menu (Play) is not yet `inPlay` right after
+  `command({"t":"respawn"})`; it shows from the next tick. (removeFromPlay + respawn while in play,
+  i.e. Reset Run, stays in play at once: probe 0.4.0.) Fixed: a run waits ("armed") until the first
+  in-play tick, which is t = 0. The fake engine in the tests now models both cases.
+- The offline panel was placed while the pause menu had moved the leaderboard; it now takes the
+  leaderboard's spot (`#playerList` made invisible) and is only measured while not paused.

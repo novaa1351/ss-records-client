@@ -38,9 +38,10 @@
  *  - In public games the script only *watches* the worker's messages (a copy; nothing is
  *    changed, delayed or sent) and only uses our own spawn / kill / death events. No
  *    positions, nothing the player doesn't already see. Safe for real matches.
- *  - Each life is an attempt: the clock starts at the server's "you spawned" event and
- *    each kill in that life is a split. A death (or leaving play) ends the life; kills
- *    that land after our death don't count. Records are data (RECORDS below).
+ *  - Each life is an attempt: the clock starts at the server's "you spawned" event. Each
+ *    record is one row whose time stops at the life's Nth kill (10, 20); the life timer
+ *    runs until the life ends. A death (or leaving play) ends the life; kills that land
+ *    after our death don't count. Records are data (RECORDS below).
  *  - Times are taken when the page receives the event. Spawn and kills come down the
  *    same path, so steady network delay cancels; jitter of roughly ±20–50 ms remains.
  *    Ping is saved with each life.
@@ -52,7 +53,7 @@
  * Controls
  *   Offline:  Reset Run (Settings → Keybindings, default Backspace) · F6 real start ·
  *             F7 practice spawn here · F8 PB / best segments · F9 show / hide panel
- *   Public:   F7 next record · F8 PB / best segments · F9 show / hide panel
+ *   Public:   F9 show / hide panel
  */
 
 (() => {
@@ -70,7 +71,6 @@
     const PREF_SPLITS = 'ssoShowSplits';
     const PREF_BEST_VIEW = 'ssoBestView';
     const PREF_RESET_KEY = 'ssoResetKey';
-    const PREF_RECORD = 'ssrRecord';        // public: which record the panel shows
     const STORE_PREFIX = 'ssoSplits:';      // parkour PB / golds, per map file
     const REC_PREFIX = 'ssrRecord:';        // public PB / golds, per record id
     const RUNS_PREFIX = 'ssrRuns:';         // recent run logs, per map file / 'public'
@@ -158,7 +158,8 @@
         #ssoSplits .sso-att { color: #aaa; white-space: nowrap; }
         #ssoSplits .sso-mode { color: #d8af1f; font-size: 11px; letter-spacing: .04em; }
         #ssoSplits .sso-practice { padding: 3px 10px; background: #5a3d00; color: #ffd27a; font-size: 12px; }
-        #ssoSplits .sso-row { display: grid; grid-template-columns: 1fr 72px 72px; padding: 3px 10px; border-top: 1px solid #1f1f1f; }
+        #ssoSplits .sso-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 80px; padding: 3px 10px; border-top: 1px solid #1f1f1f; }
+        #ssoSplits .sso-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         #ssoSplits .sso-gap { border-top: 2px solid #555; }
         #ssoSplits .sso-cur { background: linear-gradient(#3373f4, #153574); }
         #ssoSplits .sso-d, #ssoSplits .sso-t { text-align: right; }
@@ -167,7 +168,9 @@
         #ssoSplits .behind-gain { color: #cc5c52; }
         #ssoSplits .behind-lose { color: #cc1200; }
         #ssoSplits .gold { color: #d8af1f; }
-        #ssoSplits .sso-timer { padding: 2px 10px; text-align: right; font: 800 30px/1.15 Nunito, "Segoe UI", sans-serif; border-top: 1px solid #333; }
+        #ssoSplits .sso-timer { display: flex; justify-content: space-between; align-items: baseline; padding: 2px 10px; font: 800 30px/1.15 Nunito, "Segoe UI", sans-serif; border-top: 1px solid #333; }
+        #ssoSplits .sso-kills { font-size: 14px; font-weight: 600; color: #aaa; }
+        #ssoSplits .sso-pb { color: #999; }
         #ssoSplits .sso-timer.sso-ended { color: #aaa; }
         #ssoSplits .sso-timer.sso-finished { color: #5dff7a; }
         #ssoSplits .sso-foot { display: flex; justify-content: space-between; padding: 3px 10px; border-top: 1px solid #333; font-size: 14px; }
@@ -182,6 +185,8 @@
         #ssoTimer.sso-finished { color: #5dff7a !important; }
         /* Meaningless offline: team scores, and Chick'n Winner. */
         #teamScores, #chw-home, #chw-game-screen { display: none !important; }
+        /* The splits panel takes the leaderboard's place (kept in the layout, just invisible). */
+        #playerList { visibility: hidden !important; }
     `;
 
     const params = new URLSearchParams(location.search);
@@ -763,17 +768,17 @@
             onRespawn(hud) {
                 if (!this.setup()) return;
                 this.abandon('respawn');
-                if (hud && hud.inPlay === false) return;   // the respawn was refused
                 const pos = hud && Array.isArray(hud.pos) ? hud.pos : null;
                 // Plane splits already behind a practice spawn are skipped up front.
                 const zones = this.route.zones;
                 let next = 0;
                 while (pos && next < zones.length && zones[next].type === 'axis' && pos[zones[next].axis] >= zones[next].at) next++;
-                // The respawn already happened (inside command()), so we start at the spawn:
-                // t = 0, and the first tick's movement counts. Without a position, the first
-                // tick becomes t = 0 instead.
+                // If the engine already has us in play at the spawn, that's t = 0 and the first
+                // tick's movement counts. Usually it puts us in play on the next tick: the run
+                // is "armed" until then, and that first in-play tick is t = 0.
+                const live = !!pos && !!hud && hud.inPlay === true;
                 const r = this.sp.start(this.practice, {
-                    state: pos ? 'running' : 'armed', ticks: 0, prev: pos ? [+pos[0], +pos[1], +pos[2]] : null, next,
+                    state: live ? 'running' : 'armed', ticks: 0, prev: live ? [+pos[0], +pos[1], +pos[2]] : null, next, armedTicks: 0,
                     log: {
                         v: VERSION, kind: 'parkour', map: file, hash, when: Date.now(), practice: this.practice,
                         start: pos ? { pos, yaw: hud.look ? hud.look[0] : null } : null,
@@ -804,17 +809,23 @@
             tick(hud) {
                 const r = this.sp && this.sp.run;
                 if (!r || (r.state !== 'armed' && r.state !== 'running')) return;
-                if (hud.inPlay === false) { this.abandon('left play'); return; }
                 const p = hud.pos;
                 if (!Array.isArray(p)) { warn('pos', 'the HUD has no position – the run timer is off'); return; }
                 const cur = [+p[0], +p[1], +p[2]];
                 if (r.state === 'armed') {
-                    // First step since the respawn: this is t = 0.
+                    if (!hud.inPlay) {
+                        // Waiting for the respawn to land; give up after 3 s.
+                        if (++r.armedTicks > 90) { warn('armed', 'respawn never put us in play – run dropped'); this.sp.abandon(); this.render(); }
+                        return;
+                    }
+                    // First tick in play since the respawn: this is t = 0.
                     r.state = 'running';
                     r.prev = cur;
+                    r.log.start = { pos: cur, yaw: hud.look ? hud.look[0] : null };
                     this.renderTimer();
                     return;
                 }
+                if (!hud.inPlay) { this.abandon('left play'); return; }
                 r.ticks++;
                 const at = t => (r.ticks - 1 + t) * TICK_MS;
                 if (r.ticks === 1 && Math.hypot(cur[0] - r.prev[0], cur[1] - r.prev[1], cur[2] - r.prev[2]) > 2) {
@@ -937,20 +948,28 @@
                     resetLabel: "Reset this map's splits",
                     onReset: () => { if (confirm(`Reset PB, best segments and attempts for ${this.mapName}?`)) this.resetSplits(); },
                     place: el => {
-                        // Line up with the player list, just below the timer row.
-                        const timer = document.getElementById('shellStreakContainer');
+                        // In the leaderboard's spot (top left). The pause menu moves the
+                        // leaderboard, so only measure it while playing.
+                        if (document.querySelector('.is-paused')) return;
                         const list = document.getElementById('playerList');
-                        const tb = timer && timer.getBoundingClientRect(), lb = list && list.getBoundingClientRect();
-                        if (tb && tb.height) el.style.top = Math.round(tb.bottom + 8) + 'px';
-                        if (lb && lb.width) el.style.left = Math.round(lb.left) + 'px';
+                        const lb = list && list.getBoundingClientRect();
+                        if (lb && lb.width && lb.height) {
+                            el.style.left = Math.round(lb.left) + 'px';
+                            el.style.top = Math.round(lb.top) + 'px';
+                        }
                     },
                 });
             },
         };
         window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows };
 
-        // Draw 00:00.000 and the splits as soon as the game screen exists.
-        whenReady(() => document.getElementById('shellStreakContainer') && cache.mapBackup, () => { pk.setup(); pk.renderTimer(); }, 250);
+        // Draw 00:00.000 and the splits as soon as the game screen exists, and keep the panel
+        // in place between runs (during a run it redraws every tick).
+        whenReady(() => document.getElementById('shellStreakContainer') && cache.mapBackup, () => {
+            pk.setup();
+            pk.renderTimer();
+            setInterval(() => { if (!pk.running()) pk.render(); }, 500);
+        }, 250);
 
         // Losing mouse capture (Esc, alt-tab) abandons the run; Play starts a new one.
         document.addEventListener('pointerlockchange', () => {
@@ -1016,12 +1035,12 @@
             game: null,         // hud.game: { gameType, mapIdx, private, … }
             lastFrameAt: -1e9,
             life: null,         // the current life's log
+            // One row per record, each a one-split SplitSet: its time is the life's Nth kill.
             recs: RECORDS.map(def => ({
                 def,
-                sp: new SplitSet(REC_PREFIX + def.id, Array.from({ length: def.kills }, (_, i) => `Kill ${i + 1}`)),
+                sp: new SplitSet(REC_PREFIX + def.id, [def.name]),
                 on: false,      // counting in this life
             })),
-            sel: 0,
 
             onFrame(d, t) {
                 let hud;
@@ -1076,9 +1095,9 @@
                 life.kills.push([round1(time), e.killerStreak, e.killerDmgType]);
                 const n = life.kills.length;
                 for (const rec of this.recs) {
-                    if (!rec.on || rec.sp.run.state !== 'running' || n > rec.def.kills) continue;
-                    if (n < rec.def.kills) { rec.sp.split(time); continue; }
+                    if (!rec.on || rec.sp.run.state !== 'running' || n !== rec.def.kills) continue;
                     const res = rec.sp.finish(time);
+                    rec.sp.run.oldPb = res.old;
                     if (res.pb) { const { seenInPlay, spawnT, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice(0, n) }; rec.sp.save(); }
                     toast(`${rec.def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
                 }
@@ -1098,39 +1117,79 @@
                 this.render();
             },
 
-            rec() { return this.recs[Math.min(this.sel, this.recs.length - 1)]; },
-
             visible() { return this.active && clock.now() - this.lastFrameAt < 2000; },
 
+            // One row per record: name | vs PB | time. In a life, a record's time runs until
+            // its Nth kill and then stops; the big timer is the life itself and runs until it
+            // ends. Between lives each row shows its PB.
             render() {
-                const el = document.getElementById('ssoSplits');
+                let el = document.getElementById('ssoSplits');
                 if (!this.visible()) { if (el) el.style.display = 'none'; return; }
-                const rec = this.rec(), r = rec.sp.run;
-                if (r && r.state === 'running' && this.life && !this.life.end) r.time = clock.now() - this.life.spawnT;
-                renderPanel({
-                    sp: rec.sp,
-                    title: rec.def.name,
-                    timer: true,
-                    hint: `F7 next · F8 ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · F9 hide`,
-                    resetLabel: "Reset this record's splits",
-                    onReset: () => { if (confirm(`Reset PB, best segments and attempts for "${rec.def.name}"?`)) { rec.sp.reset(); this.render(); } },
-                    place: el => {
-                        // Top right, under the FPS / ping box.
-                        // The box = the largest ancestor of #FPS that is still box-sized.
-                        let box = null;
-                        for (let n = document.getElementById('FPS'), k = 0; n && n !== document.body && k < 4; n = n.parentElement, k++) {
-                            const nb = n.getBoundingClientRect();
-                            if (nb.width && nb.width < 400 && nb.height < 300) box = n;
-                        }
-                        const b = box && box.getBoundingClientRect();
-                        el.style.left = 'auto';
-                        el.style.right = b && b.width ? Math.max(8, Math.round(innerWidth - b.right)) + 'px' : '15px';
-                        el.style.top = b && b.height ? Math.round(b.bottom + 8) + 'px' : '150px';
-                    },
-                });
+                if (!document.body) return;
+                addStyle('ssoPanelStyle', PANEL_CSS);
+                if (!el) {
+                    el = document.createElement('div');
+                    el.id = 'ssoSplits';
+                    el.addEventListener('click', e => {
+                        if (e.target.classList.contains('sso-reset') && el._onReset) el._onReset();
+                    });
+                    document.body.appendChild(el);
+                }
+                el._onReset = () => {
+                    if (!confirm('Reset PBs and attempts for all killstreak records?')) return;
+                    for (const rec of this.recs) rec.sp.reset();
+                    this.render();
+                };
+                el.style.display = pref(PREF_SPLITS, true) ? '' : 'none';
+                if (el.style.display) return;
+                this.place(el);
+
+                const life = this.life, alive = !!life && !life.end;
+                const lifeTime = !life ? 0 : alive ? clock.now() - life.spawnT : life.end[0];
+                let rows = '';
+                for (const rec of this.recs) {
+                    const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
+                    const r = rec.sp.run && life && rec.sp.run.log === life ? rec.sp.run : null;
+                    let delta = '', dcls = '', time, tcls = '', row = '';
+                    if (r && r.state === 'finished') {
+                        time = fmtSplit(r.time);
+                        tcls = r.oldPb === null || r.time < r.oldPb ? 'gold' : '';
+                        if (r.oldPb !== null) { delta = fmtDelta(r.time - r.oldPb); dcls = r.time < r.oldPb ? 'gold' : 'behind-lose'; }
+                    } else if (r && r.state === 'running' && alive) {
+                        row = ' sso-cur';
+                        time = fmtSplit(lifeTime);
+                        if (pb !== null) { delta = fmtDelta(lifeTime - pb); dcls = lifeTime < pb ? 'ahead-lose' : 'behind-lose'; }
+                    } else {
+                        time = pb !== null ? fmtSplit(pb) : '-';
+                        tcls = 'sso-pb';
+                    }
+                    rows += `<div class="sso-row${row}" title="PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives"><span class="sso-n">${esc(rec.def.name)}</span>` +
+                        `<span class="sso-d ${dcls}">${delta}</span><span class="sso-t ${tcls}">${time}</span></div>`;
+                }
+                const kills = life ? life.kills.length : 0;
+                const att = this.recs.length ? this.recs[0].sp.store.attempts : 0;
+                el.innerHTML =
+                    `<div class="sso-head"><span class="sso-title">Killstreak records</span><span class="sso-att">${att}</span></div>` +
+                    rows +
+                    `<div class="sso-timer${life && !alive ? ' sso-ended' : ''}"><span class="sso-kills">${life ? `${kills} kill${kills === 1 ? '' : 's'}` : ''}</span>${fmtSplit(lifeTime)}</div>` +
+                    `<div class="sso-foot sso-small"><span>F9 hide · ${att} li${att === 1 ? 'fe' : 'ves'}</span>` +
+                    `<span class="sso-reset" title="Reset all killstreak records">reset</span></div>`;
+            },
+
+            // Top right, under the FPS / ping box (the largest ancestor of #FPS that is
+            // still box-sized).
+            place(el) {
+                let box = null;
+                for (let n = document.getElementById('FPS'), k = 0; n && n !== document.body && k < 4; n = n.parentElement, k++) {
+                    const nb = n.getBoundingClientRect();
+                    if (nb.width && nb.width < 400 && nb.height < 300) box = n;
+                }
+                const b = box && box.getBoundingClientRect();
+                el.style.left = 'auto';
+                el.style.right = b && b.width ? Math.max(8, Math.round(innerWidth - b.right)) + 'px' : '15px';
+                el.style.top = b && b.height ? Math.round(b.bottom + 8) + 'px' : '150px';
             },
         };
-        pub.sel = Math.max(0, RECORDS.findIndex(r => r.id === localStorage.getItem(PREF_RECORD)));
 
         // Watch the engine worker: our listener gets a copy of each message; the page's
         // own handler and the messages themselves are untouched.
@@ -1158,20 +1217,12 @@
         // Live timer.
         setInterval(() => { if (pub.active || document.getElementById('ssoSplits')) pub.render(); }, 100);
 
+        // F9: show / hide the panel.
         window.addEventListener('keydown', e => {
-            if (!pub.visible() || e.repeat || typing() || !['F7', 'F8', 'F9'].includes(e.key)) return;
+            if (!pub.visible() || e.repeat || typing() || e.key !== 'F9') return;
             e.preventDefault();
             e.stopPropagation();
-            if (e.key === 'F7') {
-                pub.sel = (pub.sel + 1) % pub.recs.length;
-                try { localStorage.setItem(PREF_RECORD, pub.rec().def.id); } catch {}
-                toast(pub.rec().def.name);
-            } else if (e.key === 'F8') {
-                setPref(PREF_BEST_VIEW, !pref(PREF_BEST_VIEW, false));
-                toast(pref(PREF_BEST_VIEW, false) ? 'Splits: best segments' : 'Splits: PB');
-            } else {
-                setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
-            }
+            setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
             pub.render();
         }, true);
         return pub;

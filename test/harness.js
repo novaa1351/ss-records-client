@@ -76,8 +76,8 @@ function load({ search = '', store = {}, map = '' } = {}) {
 
     const fire = (type, ev) => (listeners[type] || []).forEach(f => f({ preventDefault() {}, stopPropagation() {}, repeat: false, ...ev }));
     const panel = () => elements.ssoSplits ? elements.ssoSplits.innerHTML : '';
-    const rows = () => [...panel().matchAll(/sso-n">([^<]*)<\/span><span class="sso-d ([^"]*)">([^<]*)<\/span><span class="sso-t">([^<]*)/g)]
-        .map(m => ({ name: m[1], cls: m[2].trim(), delta: m[3], time: m[4] }));
+    const rows = () => [...panel().matchAll(/sso-n">([^<]*)<\/span><span class="sso-d ([^"]*)">([^<]*)<\/span><span class="sso-t ?([^"]*)">([^<]*)/g)]
+        .map(m => ({ name: m[1], cls: m[2].trim(), delta: m[3], tcls: m[4].trim(), time: m[5] }));
     const sob = () => (/Sum of Best<\/span><span>([^<]*)/.exec(panel()) || [])[1];
     return {
         win, store, elements, document, fire, rows, sob, panel, warnings, workers, FinalizationRegistry,
@@ -88,9 +88,14 @@ function load({ search = '', store = {}, map = '' } = {}) {
 // A fake wasm Game. Its tick clock starts at its first frame() call (+ `phase` ms, to
 // test re-aligning); each tick moves the egg one step along `mover` while in play.
 class FakeGame {
-    constructor(env, { phase = 0 } = {}) {
+    // lazy: like the real engine (probe 0.4.0): from the menu (out of play), a respawn
+    // shows as `inPlay` only from the next tick; removeFromPlay + respawn while in play
+    // (Reset Run) puts us at the spawn at once and we stay in play.
+    constructor(env, { phase = 0, lazy = true } = {}) {
         this.env = env;
         this.phase = phase;
+        this.lazy = lazy;
+        this.pending = false;
         this.t0 = null; this.ran = 0;
         this.inPlay = false; this.pos = [0, 0, 0]; this.look = [0, 0];
         this.start = null; this.ev = []; this.mover = [];
@@ -102,6 +107,8 @@ class FakeGame {
         const due = Math.floor((now - this.t0) / TICK);
         while (this.ran < due) {
             this.ran++;
+            if (this.removing) { this.removing = false; this.inPlay = false; }
+            if (this.pending) { this.pending = false; this.inPlay = true; continue; }
             if (this.inPlay && this.mover.length) this.pos = this.mover.shift();
         }
     }
@@ -110,12 +117,15 @@ class FakeGame {
         const t = JSON.parse(json).t;
         this.calls.push(t);
         if (t === 'respawn' && this.start) {
-            this.inPlay = true;
+            this.removing = false;
+            if (this.lazy && !this.inPlay) this.pending = true; else this.inPlay = true;
             const s = this.start;
             this.pos = [s.x + 0.5, +(s.y - 0.32).toFixed(6), s.z + 0.5];
             this.look = [s.yaw, 0];
             this.mover = [];
-        } else if (t === 'removeFromPlay') this.inPlay = false;
+        } else if (t === 'removeFromPlay') {
+            if (this.lazy) this.removing = true; else this.inPlay = false;
+        }
     }
     play_offline(x, y, z, yaw, pitch, cls) {
         this.start = { x, y, z, yaw, pitch, cls };
