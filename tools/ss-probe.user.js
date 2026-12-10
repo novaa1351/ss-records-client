@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records – engine probe (dev)
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      0.2.0
+// @version      0.3.0
 // @description  Dev only. Logs what the new Rust engine tells the page, so ss-records-client can be built against facts. Turn the parkour mod OFF while this is on.
 // @match        https://shellshock.io/*
 // @run-at       document-start
@@ -22,6 +22,7 @@
  *   F2  restart try A: command removeFromPlay + respawn
  *   F3  restart try B: play_offline() again where you stand, yaw 0
  *   F4  the same with yaw π/2 (compare the look direction after F3 and F4)
+ *   F9  (offline, any mode) hide the loading spinner and do what Play does
  *
  * A small badge (bottom left) shows the probe is running; its "Save report" button
  * (or __probe.save() in the console) downloads ss-probe-<mode>.json.
@@ -44,21 +45,31 @@
         events: [],        // non-sound engine events
         experiments: [],   // F2/F3/F4 results
         notes: [],
+        errors: [],        // console.error / console.warn / uncaught errors (the page's, passed through untouched)
         game: null,
     };
     const now = () => performance.now();
     const push = (arr, v, max) => { arr.push(v); if (arr.length > max) arr.splice(0, arr.length - max); };
     const note = msg => { console.log(TAG, msg); P.notes.push(`${now().toFixed(1)} ${msg}`); };
+    const str = v => { try { return v instanceof Error ? `${v.name}: ${v.message}\n${(v.stack || '').slice(0, 600)}` : typeof v === 'string' ? v : JSON.stringify(v); } catch { return String(v); } };
+    const keepError = (kind, args) => push(P.errors, { t: +now().toFixed(1), kind, msg: args.map(str).join(' ').slice(0, 1500) }, 300);
+    for (const kind of ['error', 'warn']) {
+        const orig = console[kind];
+        console[kind] = function (...args) { try { keepError(kind, args); } catch {} return orig.apply(this, args); };
+    }
+    window.addEventListener('error', e => keepError('uncaught', [e.error || e.message, `${e.filename}:${e.lineno}`]));
+    window.addEventListener('unhandledrejection', e => keepError('rejection', [e.reason]));
 
     // Our own [x, y, z] from hud.positions (flat [id, x, y, z, id, x, y, z, …]).
     function myPos(hud) {
+        if (hud && Array.isArray(hud.pos)) return hud.pos;
         const p = hud && hud.positions, me = hud && hud.me;
         if (me === null || me === undefined || !Array.isArray(p)) return null;
         for (let i = 0; i + 3 < p.length; i += 4) if (p[i] === me) return [p[i + 1], p[i + 2], p[i + 3]];
         return null;
     }
     // The audio listener = the camera: { pos: [x, y, z], dir: [x, y, z] }.
-    const lis = hud => hud && hud.listener ? { pos: hud.listener.pos, dir: hud.listener.dir } : null;
+    const lis = hud => hud && hud.listener ? { pos: hud.listener.pos, dir: hud.listener.dir, look: hud.look } : null;
     function keepHud(hud) {
         Object.keys(hud).forEach(k => P.hudKeys.add(k));
         if (!P.hudSample || (P.hudSample.me == null && hud.me != null) || (!P.hudSample.inPlay && hud.inPlay)) {
@@ -181,8 +192,14 @@
         setTimeout(() => console.log(TAG, name, JSON.stringify(rec)), 2100);
     }
     window.addEventListener('keydown', e => {
-        if (!OFFLINE || !['F2', 'F3', 'F4'].includes(e.key)) return;
+        if (!OFFLINE || !['F2', 'F3', 'F4', 'F9'].includes(e.key)) return;
         note(`${e.key} pressed`);
+        if (e.key === 'F9') {
+            e.preventDefault(); e.stopPropagation();
+            try { window.vueApp && vueApp.hideSpinner(); note('hideSpinner ok'); } catch (err) { note('hideSpinner threw: ' + str(err)); }
+            try { window.extern && extern.respawn(); note('extern.respawn ok'); } catch (err) { note('extern.respawn threw: ' + str(err)); }
+            return;
+        }
         e.preventDefault(); e.stopPropagation();
         const g = P.game;
         if (!g) { note('no Game object: open the offline page with &probeLocal=1'); return; }
@@ -230,8 +247,25 @@
         lastFrames: P.frames.slice(-240),
         steps: P.steps.slice(-600),
         events: P.events.slice(-400),
-        experiments: P.experiments, notes: P.notes,
+        experiments: P.experiments, notes: P.notes, errors: P.errors,
+        screen: screenNow(),
     }, null, 1);
+    // What's visibly on screen: large or loading-looking elements, by id/class.
+    function screenNow() {
+        const out = { showScreen: null, visible: [] };
+        try { out.showScreen = window.vueApp ? vueApp.showScreen : null; } catch {}
+        try {
+            for (const el of document.querySelectorAll('body *')) {
+                if (!el.id && !/load|spin|screen|popup|menu/i.test(el.className && el.className.baseVal === undefined ? el.className : '')) continue;
+                const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+                if (!r.width || !r.height || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
+                const big = r.width * r.height > innerWidth * innerHeight * 0.25;
+                if (big || /load|spin/i.test(el.id + ' ' + el.className)) out.visible.push(`${el.tagName.toLowerCase()}#${el.id}.${String(el.className).trim().replace(/\s+/g, '.')} ${Math.round(r.width)}x${Math.round(r.height)}`);
+                if (out.visible.length >= 80) break;
+            }
+        } catch (err) { out.error = str(err); }
+        return out;
+    }
     P.save = () => {
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([P.report()], { type: 'application/json' }));

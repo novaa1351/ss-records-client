@@ -203,3 +203,30 @@ Old engine: position = feet; egg hitbox 0.5 wide × 0.6 tall; spawn cells → st
 y + 0.05; forward = (−sin yaw, −cos yaw). New: `play_offline` documents "feet 0.32 below
 the camera, centred in the cell", which matches the old `respawn(x+.5, y−.32, z+.5)`. So the
 coordinate system is very likely unchanged. Hitbox size and HUD position semantics: **[verify]**.
+
+## Confirmed live (probe 0.2.0, 2026-12-10, client `315bed863`)
+
+- **HUD keys** (online and offline): `aimRange atReady camera capIcon clip corrections game
+  grenadePower grenadeWait grenades gunClass gunFov hardBoiled hp inPlay joined king listener
+  look me minRange pos positions ready reloading reserve rosterVersion rtt scopeFov scopeHeld
+  scoped shield slot spatula spectating spread streaks teamScore viewFov weaponItem weaponName`.
+  - **`pos`** = our own **feet** position. Offline spawn `y=1.37` gave `pos [16.5, 1.046875, 0.5]`:
+    feet = y − 0.32 (≈ cell + 0.05), centred in the cell. Online `camera` y = `pos` y + 0.4 (eye height).
+  - **`look`** = `[yaw, pitch]` (yaw seen in [0, 2π)). So we can read our facing for F7.
+  - `game` = `{team, gameType, mapIdx, playerLimit, owner, private}`: mode detection for records
+    (offline test mode reports `private: true, playerLimit: 1, mapIdx: 0`).
+  - `rtt` = round-trip ms; `ping` events also arrive about once per second.
+  - Offline, while not in play, `listener`/`camera` orbit the map (map-overview camera).
+- **Frame cadence:** online, a frame message every ~16.7 ms (one per display refresh). Offline,
+  while the pointer isn't locked, ~33 ms (the host skips drawing to ≤ 30 fps when unlocked).
+- **Events confirmed** (field names exactly as in the table above): `respawned {id, me}`,
+  `killed {killed, killer, killedName, killerName, killerDmgType, victimDmgType, respawnSeconds,
+  isMeKiller, isMeVictim, killerStreak}`, `shellStreak {id, streak, on, me}`, `ping {ms}`, plus
+  `hit`, `hitMe`, `itemSpawned`, `itemCollected`, `explosion`, `reward`, `balance`, `joined`,
+  `playerAdded/Removed`, `characterChanged`.
+- **Posthumous kills exist:** we died to a grenade, and 67 ms later got `isMeKiller: true` with
+  `killerStreak: 0`. The server doesn't count it toward a streak; the records tool must not either
+  (a life ends at our death).
+- **Offline test mode is broken on the page side (2026-12-10):** the engine loads the map, joins,
+  and sends `ready`, but the page stays on its loading screen (no pause menu / Play). Cause not yet
+  known; probe 0.3.0 records the page's errors.
