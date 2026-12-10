@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records – engine probe (dev)
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      0.1.0
+// @version      0.2.0
 // @description  Dev only. Logs what the new Rust engine tells the page, so ss-records-client can be built against facts. Turn the parkour mod OFF while this is on.
 // @match        https://shellshock.io/*
 // @run-at       document-start
@@ -20,10 +20,11 @@
  *
  * Offline hotkeys (with &probeLocal=1, while playing):
  *   F2  restart try A: command removeFromPlay + respawn
- *   F3  restart try B: play_offline() again where you stand
- *   F4  set_look(0, 0), then hold W for a second: logs which way "yaw 0" walks
+ *   F3  restart try B: play_offline() again where you stand, yaw 0
+ *   F4  the same with yaw π/2 (compare the look direction after F3 and F4)
  *
- * In the DevTools console:  __probe.save()   downloads ss-probe-<mode>.json
+ * A small badge (bottom left) shows the probe is running; its "Save report" button
+ * (or __probe.save() in the console) downloads ss-probe-<mode>.json.
  */
 (() => {
     'use strict';
@@ -56,6 +57,8 @@
         for (let i = 0; i + 3 < p.length; i += 4) if (p[i] === me) return [p[i + 1], p[i + 2], p[i + 3]];
         return null;
     }
+    // The audio listener = the camera: { pos: [x, y, z], dir: [x, y, z] }.
+    const lis = hud => hud && hud.listener ? { pos: hud.listener.pos, dir: hud.listener.dir } : null;
     function keepHud(hud) {
         Object.keys(hud).forEach(k => P.hudKeys.add(k));
         if (!P.hudSample || (P.hudSample.me == null && hud.me != null) || (!P.hudSample.inPlay && hud.inPlay)) {
@@ -91,7 +94,7 @@
                     // ["frame", matchId, dtMs, eventsJson, hudJson, rosterJson, renderFrames]
                     let hud; try { hud = JSON.parse(d[4]); } catch { return; }
                     keepHud(hud);
-                    push(P.frames, { t: now(), dt: d[2], n: d[6], pos: myPos(hud), inPlay: hud.inPlay }, 4000);
+                    push(P.frames, { t: now(), dt: d[2], n: d[6], pos: myPos(hud), lis: lis(hud), inPlay: hud.inPlay }, 4000);
                     onEvents(d[3], 'worker');
                 });
             }
@@ -154,14 +157,14 @@
                 while (nowMs - last >= TICK) {
                     last += TICK;
                     origFrame.call(this, last, 0, 0);
-                    try { const hud = JSON.parse(this.hud()); push(P.steps, { at: last, pos: myPos(hud), inPlay: hud.inPlay }, 4000); } catch {}
+                    try { const hud = JSON.parse(this.hud()); push(P.steps, { at: last, pos: myPos(hud), lis: lis(hud), inPlay: hud.inPlay }, 4000); } catch {}
                 }
             }
             const r = origFrame.apply(this, arguments);
             try {
                 const hud = JSON.parse(this.hud());
                 keepHud(hud);
-                push(P.frames, { t: now(), now: nowMs, draw: w > 0, pos: myPos(hud), inPlay: hud.inPlay }, 4000);
+                push(P.frames, { t: now(), now: nowMs, draw: w > 0, pos: myPos(hud), lis: lis(hud), inPlay: hud.inPlay }, 4000);
             } catch {}
             return r;
         };
@@ -173,29 +176,31 @@
         const rec = { name, t: now(), ...extra, samples: [] };
         P.experiments.push(rec);
         for (const ms of [0, 50, 150, 400, 1000, 2000]) {
-            setTimeout(() => { const h = hudNow(); rec.samples.push({ ms, inPlay: h && h.inPlay, pos: myPos(h), paused: !!document.querySelector('.is-paused'), locked: !!document.pointerLockElement }); }, ms);
+            setTimeout(() => { const h = hudNow(); rec.samples.push({ ms, inPlay: h && h.inPlay, pos: myPos(h), lis: lis(h), paused: !!document.querySelector('.is-paused'), locked: !!document.pointerLockElement }); }, ms);
         }
         setTimeout(() => console.log(TAG, name, JSON.stringify(rec)), 2100);
     }
     window.addEventListener('keydown', e => {
         if (!OFFLINE || !['F2', 'F3', 'F4'].includes(e.key)) return;
+        note(`${e.key} pressed`);
         e.preventDefault(); e.stopPropagation();
         const g = P.game;
         if (!g) { note('no Game object: open the offline page with &probeLocal=1'); return; }
-        const h = hudNow(), pos = myPos(h);
+        const h = hudNow(), l = lis(h), pos = myPos(h) || (l && l.pos);
         try {
             if (e.key === 'F2') {
                 watch('F2 removeFromPlay+respawn', { before: pos });
                 g.command(JSON.stringify({ t: 'removeFromPlay' }));
                 g.command(JSON.stringify({ t: 'respawn' }));
-            } else if (e.key === 'F3') {
-                if (!pos) { note('F3: no position yet'); return; }
-                const args = [pos[0] - 0.5, pos[1] + 0.32, pos[2] - 0.5, 0, 0, 0];
-                watch('F3 play_offline here', { before: pos, args });
-                g.play_offline(...args);
             } else {
-                g.set_look(0, 0);
-                watch('F4 set_look(0,0) – hold W now', { before: pos });
+                // F3 yaw 0, F4 yaw π/2. pos may be the camera rather than the feet; the
+                // samples show where we actually end up.
+                if (!pos) { note(`${e.key}: no position yet`); return; }
+                const yaw = e.key === 'F3' ? 0 : Math.PI / 2;
+                const args = [pos[0] - 0.5, pos[1], pos[2] - 0.5, yaw, 0, 0];
+                watch(`${e.key} play_offline here, yaw ${yaw.toFixed(3)}`, { before: pos, beforeLis: l, args });
+                if (typeof g.play_offline !== 'function') { note('play_offline is gone'); return; }
+                g.play_offline(...args);
             }
         } catch (err) { note(`${e.key} threw: ${err}`); }
     }, true);
@@ -218,6 +223,7 @@
         return { frames: frames.length, medianGapMs: med(gaps), framesPosChanged: moving, framesPosSame: same, medianGapBetweenPosChangesMs: med(changeGaps) };
     }
     P.report = () => JSON.stringify({
+        engineScripts: performance.getEntriesByType('resource').map(r => r.name).filter(n => /shellshock\.js|rust\//.test(n)),
         mode: P.mode, url: P.url, ua: navigator.userAgent, when: new Date().toISOString(),
         msgTypes: P.msgTypes, hudKeys: [...P.hudKeys].sort(), hudSample: P.hudSample,
         cadence: cadence(P.frames),
@@ -233,5 +239,24 @@
         document.body.appendChild(a); a.click(); a.remove();
         return a.download;
     };
+    // Visible badge, so it's obvious the probe is running, with a save button.
+    function badge() {
+        if (!document.body) { setTimeout(badge, 200); return; }
+        const el = document.createElement('div');
+        el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;background:rgba(0,0,0,.8);color:#fff;' +
+            'font:600 12px/1.4 sans-serif;padding:4px 8px;border-radius:6px;display:flex;gap:8px;align-items:center';
+        const txt = document.createElement('span');
+        const btn = document.createElement('button');
+        btn.textContent = 'Save report';
+        btn.style.cssText = 'font:inherit;cursor:pointer;pointer-events:auto';
+        btn.onclick = e => { e.stopPropagation(); P.save(); };
+        el.append(txt, btn);
+        document.body.appendChild(el);
+        setInterval(() => {
+            txt.textContent = `SS Probe ${P.mode} · frames ${P.frames.length} · events ${P.events.length}` +
+                (OFFLINE ? ` · Game ${P.game ? 'yes' : 'no'}` : '');
+        }, 500);
+    }
+    badge();
     note(`mode ${P.mode}`);
 })();

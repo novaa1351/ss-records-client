@@ -6,6 +6,14 @@ Findings from reading the live client on 2026-12-09: `js/shellshock.js?179632523
 (Vue UI). This was **static reading only**: nothing was run. Items marked
 **[verify]** still need a live check (see `tools/ss-probe.user.js`).
 
+**Hotfix, 2026-12-10** (`shellshock.js?1796924576`, client version `315bed863`): the test-mode,
+worker, event and UI facts below all still hold. Changes to the wasm `Game` API:
+`set_look`, `set_controls`, `set_camera_mode`, `press`, `throw_grenade` were **removed**;
+`touch_*` and `set_frame_divisor` were added. **`hud().positions` was cut down on purpose**
+(see the hud row below). The page now gets player positions only for players a sound is
+following. Our own position and facing come from `hud().listener` (the audio listener,
+i.e. the camera).
+
 Minified names (`Oe`, `ge`, `ir` …) change with every build. Never match on them;
 match on string literals, message names and the wasm-bindgen method names, which
 are stable API.
@@ -40,11 +48,11 @@ Relevant methods (names are stable, from wasm-bindgen):
 | Method | What its doc comment says |
 | --- | --- |
 | `frame(now_ms, w, h)` | "Runs the ticks due by `now_ms`, then draws (at a width or height of 0, doesn't)." |
-| `hud()` | HUD JSON every frame. **`positions` is every player's `[id, x, y, z]`, flat**; `me` is our id. |
+| `hud()` | HUD JSON every frame; `me` is our id. Since the hotfix: "`positions` is `[id, x, y, z]`, flat, of the players a sound is following … Not every player's: the page (and so anything added to it) gets no more of where players are than it hears." **`listener: {pos, dir}`** is the audio listener (the camera): our eye position and look direction in first person. |
 | `events()` | JSON array of `{t: …}` events since the last call. **Draining**: only the host may call it. |
 | `roster()` / `roster_version()` | player list, kill feed, chat |
 | `play_offline(x, y, z, yaw, pitch, class)` | map-editor test: one-player FFA, spawned at the editor camera (`x,y,z` in map cells; **feet 0.32 below**, centred in the cell). "A respawn request puts us back there looking where the camera looked." `yaw`/`pitch` = editor camera `rotation.y`/`.x`. |
-| `set_look(yaw, pitch)` | sets the view direction |
+| ~~`set_look(yaw, pitch)`~~ | removed in the hotfix. Facing can only be set through `play_offline`'s `yaw` **[verify: does calling it again work?]** |
 | `command(json)` | UI requests: `{"t":"respawn"}`, `{"t":"pause"}`, `{"t":"removeFromPlay"}`, … |
 | `request_respawn()`, `set_auto_respawn(on)` | respawn control (the page turns auto-respawn off) |
 | `set_pointer_lock(b)`, `pointer_locked()` | input counts only while locked |
@@ -68,7 +76,8 @@ the stock worker, so it's only useful on the page or in a worker we load ourselv
   `hud()`. Only **one frame message is in flight**: the next is posted when the page
   replies `frameSeen`. So the page sees the HUD **once per render frame at best,
   never once per tick**.
-- **[verify]** Is `hud().positions` the last tick's position or a render-interpolated one?
+- **[verify]** Is `hud().listener.pos` the last tick's camera position or a render-interpolated one?
+  Is the eye height above the feet constant (crouching / scoping)?
   Does the HUD include a tick counter or game clock? If yes, we get tick timing for free
   even in worker mode.
 
@@ -162,13 +171,14 @@ used by the page:
 | `paused`, `playerAdded`, `playerRemoved`, `teamChanged`, `gameReset`, `forcePause`, `chat`, `ping` (`ms`), … | | |
 
 The HUD JSON also has `me`, `inPlay`, `ready`, `hp`, `teamScore`, `streaks`, `spectating`,
-`positions`, … (full key list **[verify]**).
+`positions` (sound-following players only), `listener`, … (full key list **[verify]**).
 
 **How we'd observe it (read-only):** wrap the `Worker` constructor at document-start; for
 the `rust/worker.js` instance, add our own `message` listener. The page's handler and
 every message stay untouched and in order; we parse a copy of the events string. Only
 our own `respawned` (`me`) and `killed` (`isMeKiller` / `isMeVictim`) events are used.
-`positions` of other players are never read. If the engine fell back to the page (no
+`positions` and `listener` are never read in online games. The devs explicitly limit what the
+page learns about player positions, and the records tool stays well inside that. If the engine fell back to the page (no
 worker), there's no message to observe. Fallback: wrap `vueApp.shellIngameNotification`
 (type 0 = we killed someone, type 1 = we died) and `vueApp.bestStreakUpdate`.
 
