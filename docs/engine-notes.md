@@ -227,6 +227,14 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
 - **Posthumous kills exist:** we died to a grenade, and 67 ms later got `isMeKiller: true` with
   `killerStreak: 0`. The server doesn't count it toward a streak; the records tool must not either
   (a life ends at our death).
-- **Offline test mode is broken on the page side (2026-12-10):** the engine loads the map, joins,
-  and sends `ready`, but the page stays on its loading screen (no pause menu / Play). Cause not yet
-  known; probe 0.3.0 records the page's errors.
+- **Offline test mode never removes the site loading screen** (probe 0.3.0). The startup poll waits
+  for `vue, startup, auth, paperDoll, ping`, and test mode skips the menu paper doll, so it logs
+  `Startup still waiting after 15 s for: startup, paperDoll`. Even when ready, the "after game ready"
+  code starts with `if (testMode) return;` before its `Loader.hide()`. The match itself is fine: the
+  pause menu (`#pausePopupWrap`) is up under the loader, and `extern.respawn()` (= Play) spawns us.
+  **Fix: call `window.Loader.hide()` (and `vueApp.hideSpinner()`) once the HUD says `ready`.**
+- **`hud.pos` is the raw tick position, not render-interpolated:** spawning in, the feet went
+  1.047 → 1.035 → 1.011 → 1.001 (floor at y = 1, resting 0.001 above), and `pos` changed on every
+  other 60 Hz frame, i.e. once per 33 ms tick. Resting on a floor = `floor + 0.001`.
+  The HUD has no tick counter, so tick-exact timing still needs the engine on the page (or our own
+  worker) to count `frame()` steps.

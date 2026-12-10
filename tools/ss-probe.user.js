@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records – engine probe (dev)
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      0.3.0
+// @version      0.4.0
 // @description  Dev only. Logs what the new Rust engine tells the page, so ss-records-client can be built against facts. Turn the parkour mod OFF while this is on.
 // @match        https://shellshock.io/*
 // @run-at       document-start
@@ -70,7 +70,17 @@
     }
     // The audio listener = the camera: { pos: [x, y, z], dir: [x, y, z] }.
     const lis = hud => hud && hud.listener ? { pos: hud.listener.pos, dir: hud.listener.dir, look: hud.look } : null;
+    // Test mode never removes the site's startup loading screen (its startup check waits for
+    // the menu paper doll, which test mode skips, and returns early for test mode anyway).
+    let loaderHidden = false;
     function keepHud(hud) {
+        if (OFFLINE && !loaderHidden && hud.ready) {
+            loaderHidden = true;
+            setTimeout(() => {
+                try { window.Loader && Loader.hide(); note('Loader.hide() called'); } catch (err) { note('Loader.hide threw: ' + str(err)); }
+                try { window.vueApp && vueApp.hideSpinner(); } catch {}
+            }, 0);
+        }
         Object.keys(hud).forEach(k => P.hudKeys.add(k));
         if (!P.hudSample || (P.hudSample.me == null && hud.me != null) || (!P.hudSample.inPlay && hud.inPlay)) {
             // Keep only our own entry in positions: other players' positions aren't ours to log.
