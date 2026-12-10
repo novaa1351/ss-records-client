@@ -1,23 +1,29 @@
-# Shell Shockers Parkour Mod
+# SS Records Client
 
-A Tampermonkey userscript that runs Shell Shockers private games **entirely in your browser**, with no game server. There's no lag and no rubber-banding, which makes the parkour maps actually playable. It also adds a run timer and LiveSplit-style splits for speedrunning.
+A Tampermonkey userscript for attempting Shell Shockers world records. It's made for the Shell Shockers wiki's records department.
+
+- **Offline parkour:** play private games **entirely in your browser**, with no game server, so there's no lag or rubber-banding. It adds a tick-accurate run timer and LiveSplit-style splits.
+- **Public-game records:** a splits panel for **Fastest 10 killstreak** and **Fastest 20 killstreak**. It only reads your own spawns, kills and deaths, and changes nothing about the game.
+
+Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. Your PBs, best segments, attempt counts and settings carry over.
 
 ## Install
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome, also allow user scripts for it: chrome://extensions → Tampermonkey → Details → **Allow User Scripts**.
-2. Open **[ss-parkour-mod.user.js](https://raw.githubusercontent.com/novaa1351/ss-parkour-mod/main/ss-parkour-mod.user.js)** and click **Install**. Tampermonkey keeps it updated from this repo.
+2. If you have *Shell Shockers Parkour Mod* installed, delete it or switch it off.
+3. Open **[ss-records-client.user.js](https://raw.githubusercontent.com/novaa1351/ss-records-client/main/ss-records-client.user.js)** and click **Install**. Tampermonkey keeps it updated from this repo.
 
-## Use
+## Offline parkour
 
-- Settings → More options → **Offline private games** turns the mod on or off. It's on by default.
-- **Create Private Game** → pick a map → **Create Game**. The map loads locally, and you click **Play** to start.
-- You're the only player. Movement, jumping, ladders and jump pads all work.
+- Settings → More options → **Offline private games** turns offline mode on or off. It's on by default.
+- **Create Private Game** → pick a map → **Create Game**. The map loads locally; click **Play** to start.
+- You're the only player. Movement, jumping, ladders and jump pads work exactly as online.
 
-## Run timer and splits
+### Run timer and splits
 
-- The timer replaces the best-streak counter and starts when you click **Play**.
+- The timer replaces the best-streak counter and starts when you spawn.
 - Times count physics ticks (the game runs 30 per second), so lag or FPS drops can't change your time. Splits and the finish are interpolated within each tick, so they're accurate to the millisecond.
-- **Splits panel:** top left, under the timer. It shows each segment, your time vs your PB, and the split time. Green means ahead, red means behind, and gold marks your best-ever segment. The footer shows Sum of Best and your PB, and the "reset" link (click it while paused) clears the current map's records.
+- **Splits panel:** top left, under the timer. It shows each segment, your time vs your PB, and the split time. Green means ahead, red means behind, and gold marks your best-ever segment. The footer shows Sum of Best and your PB. The "reset" link (click it while paused) clears the current map's records.
 - PBs, best segments and attempt counts are saved per map in your browser. A best segment counts the moment you split, even if you reset before finishing.
 
 | Map | Splits | Finish |
@@ -26,7 +32,7 @@ A Tampermonkey userscript that runs Shell Shockers private games **entirely in y
 | Parkour - Medium | Lucky Block, Aztec, Castle, Boxes, Crates, Ladders, End (one per floor) | out of the launch tube |
 | Parkour - Hard | no-clip, Neo, shroom (at each Blue Wizard logo on the ground) | out of the launch tube |
 
-- On the parkour maps you **spawn facing the start of the course**. The game normally randomizes your facing.
+- On the parkour maps you **spawn facing the start of the course**.
 - Pressing **Esc** abandons the run. **Play** or **Reset Run** starts a new one.
 
 | Control | Action |
@@ -37,8 +43,45 @@ A Tampermonkey userscript that runs Shell Shockers private games **entirely in y
 | F8 | Splits panel: compare against PB splits or **best segments** (your gold time for each segment) |
 | F9 | Show or hide the splits panel |
 
+## Public-game records
+
+In public games, a splits panel appears at the top right, under the FPS/ping box.
+
+- **Each life is an attempt.** The clock starts when the server says you spawned. Every kill in that life is a split ("Kill 1", "Kill 2", …). The record finishes on your 10th or 20th kill.
+- **Dying ends the attempt**, and so does pausing (leaving play). A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
+- Both records run at the same time. The panel shows one at a time.
+- Every game mode counts for now. Per-mode records are planned.
+- Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
+
+| Control | Action |
+| --- | --- |
+| F7 | Switch record (Fastest 10 / Fastest 20) |
+| F8 | Compare against PB splits or best segments |
+| F9 | Show or hide the panel |
+
+**Is it safe to use in real matches?** In public games the script only *watches* the messages the game already sends to your browser, and only uses your own spawn, kill and death events. It doesn't change, delay or send anything, and it doesn't show anything the game doesn't already show you.
+
+## Saved data
+
+Everything is stored in your browser's localStorage for shellshock.io:
+
+- `ssoSplits:<map>`: parkour PB, best segments and attempts per map, plus the PB run's event log
+- `ssrRecord:ks10` / `ssrRecord:ks20`: the same for the public records
+- `ssrRuns:<map>` / `ssrRuns:public`: logs of the last 100 runs or lives (version, map, mode, start, each split or kill with its tick or time, ping). These are for a future verification tool.
+
 ## How it works
 
-The game ships a hidden map-editor test mode that runs a map with no server connection. The script switches Create Private Game into that mode and supplies the map files. Before the game's code runs, it also applies a few small patches: correct spawn height and facing, pointer-lock fallback for Linux Chrome, showing the egg hands, cleaning up the menus, and a hook on the physics tick that drives the timer. If a game update breaks a patch, that patch is skipped with a `[SS Offline]` console warning. Please open an issue if that happens.
+The game now runs on a Rust/WebAssembly engine inside a background worker, and sends the page what happens each frame. Nothing in the game's code is patched.
 
-This is an unofficial fan mod, not affiliated with Blue Wizard Digital.
+- **Offline:** the game ships a hidden map-editor test mode that runs a map with no server. The script switches Create Private Game into that mode and supplies the map files. On that page only, the engine runs on the page instead of in its worker (its own built-in fallback), so the script can step the physics one tick at a time and read your position after each tick. It also removes test mode's stuck loading screen.
+- **Public:** the script listens to a copy of the worker's messages. That's all.
+
+If a game update breaks something, that feature switches off with an `[SS Records]` console warning, and the rest keeps working. Please open an issue if that happens. Technical notes: [docs/engine-notes.md](docs/engine-notes.md).
+
+## Development
+
+- Tests: `node test/splits.test.js` (offline timer and splits) and `node test/records.test.js` (public records). They load the real script with stubbed browser globals and the real parkour maps (cached in `test/.maps/`), with a fake engine in place of the game's.
+- Dev loader: `dev/ss-records-client.dev.user.js` (gitignored, because it has a local path) `@require`s the script from your project folder, so edits apply on reload. In Tampermonkey, enable *Allow access to file URLs* (chrome://extensions → Tampermonkey → Details), install the dev loader, and switch the normal script off.
+- `tools/ss-probe.user.js`: a dev-only probe that records what the engine tells the page (see the engine notes).
+
+This is an unofficial fan project, not affiliated with Blue Wizard Digital.

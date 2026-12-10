@@ -263,3 +263,22 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
   as before. So the old ROUTES `face` values (Easy π/2, Medium 0, Hard 0) are still right, passed as
   the start yaw.
 - Esc → the usual 5 s Play cooldown (as in online games).
+
+## How v3.0.0 uses all this
+
+- **Offline:** engine on the page (`transferControlToOffscreen` removed); `Game` captured via
+  `FinalizationRegistry.register` (duck-typed: has `hud`, `frame`, `play_offline`, `command`).
+  `Game.prototype.frame` is wrapped: ticks are stepped with `frame(boundary + 0.01 ms, 0, 0)` one at
+  a time, assuming the engine's tick clock starts at its first `frame()` call (consistent with the
+  probe). The drawing call is clamped to just before the next boundary. **Safety net:** if our position
+  changes during a drawing call while a run is live, a tick slipped through; it's counted, and stepping
+  re-aligns to the window it must have happened in (`eng.resyncs` counts these, and a console warning
+  says so). Tested both ways with a fake engine ±10 ms out of phase: one correction, then exact.
+  Respawns are detected by wrapping `command()` (`{"t":"respawn"}` respawns synchronously).
+  F6/F7 call `play_offline()` again and drop its `joined`/`playerAdded`/`ready` events from
+  `events()` for up to 3 s so the page doesn't pause. **[verify live: does the egg stay in play
+  after F7's re-join, and does the next respawn go to the new start?]**
+- **Public:** `window.Worker` is subclassed; for `rust/worker.js` one extra `message` listener parses a
+  copy of each `frame` message (`hud.game`, `hud.inPlay`, own events only). Nothing else.
+- Debug handles in the console: `__ssr.eng` (offline: `ticks`, `resyncs`, `home`), `__ssr.pk`,
+  `__ssr.pub` (public: `life`, `recs`).

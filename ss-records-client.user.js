@@ -1,0 +1,1283 @@
+// ==UserScript==
+// @name         SS Records Client
+// @namespace    https://github.com/novaa1351/ss-records-client
+// @version      3.0.0
+// @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
+// @match        https://shellshock.io/*
+// @match        https://shellgame.me/*
+// @homepageURL  https://github.com/novaa1351/ss-records-client
+// @supportURL   https://github.com/novaa1351/ss-records-client/issues
+// @updateURL    https://raw.githubusercontent.com/novaa1351/ss-records-client/main/ss-records-client.user.js
+// @downloadURL  https://raw.githubusercontent.com/novaa1351/ss-records-client/main/ss-records-client.user.js
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+/*
+ * How it works (Rust/WASM engine, December 2026 – see docs/engine-notes.md)
+ * --------------------------------------------------------------------------
+ * The game runs in a Web Worker (rust/worker.js) holding a wasm `Game` object, and
+ * the page only exchanges messages with it: each drawn frame the worker posts
+ * ["frame", id, dtMs, eventsJson, hudJson, rosterJson, frames]. Nothing is patched in
+ * the game's code.
+ *
+ * Offline parkour (Create Private Game, when "Offline private games" is on)
+ *  - Create Private Game reloads into the map editor's test mode (?testMap&x&y&z&yaw),
+ *    which never connects to a server. The map and lightmap are served to it in place
+ *    of localStorage's `mapBackup` / `lightmap`, straight from the real map files.
+ *  - On that page only, the engine is made to run on the page instead of in its worker
+ *    (its own built-in fallback), so this script can hold the `Game` object. It steps
+ *    physics one 30 Hz tick per `frame()` call and reads our feet position (`hud().pos`)
+ *    after every tick: the run timer counts ticks (lag-proof), and splits and the finish
+ *    are interpolated within the tick (millisecond-accurate).
+ *  - Reset Run = the engine's own removeFromPlay + respawn commands (instant, no pause).
+ *    Spawn facing and practice spawns (F7) go through `play_offline(x, y, z, yaw, …)`.
+ *  - Test mode never removes the site's loading screen; this script does.
+ *
+ * Public-lobby records (read-only)
+ *  - In public games the script only *watches* the worker's messages (a copy; nothing is
+ *    changed, delayed or sent) and only uses our own spawn / kill / death events. No
+ *    positions, nothing the player doesn't already see. Safe for real matches.
+ *  - Each life is an attempt: the clock starts at the server's "you spawned" event and
+ *    each kill in that life is a split. A death (or leaving play) ends the life; kills
+ *    that land after our death don't count. Records are data (RECORDS below).
+ *  - Times are taken when the page receives the event. Spawn and kills come down the
+ *    same path, so steady network delay cancels; jitter of roughly ±20–50 ms remains.
+ *    Ping is saved with each life.
+ *
+ * Every life / run is saved with an event log (version, map, mode, ticks or times) for a
+ * later verification tool. If a game update breaks a hook, that feature is switched off
+ * with an "[SS Records]" console warning and everything else keeps working.
+ *
+ * Controls
+ *   Offline:  Reset Run (Settings → Keybindings, default Backspace) · F6 real start ·
+ *             F7 practice spawn here · F8 PB / best segments · F9 show / hide panel
+ *   Public:   F7 next record · F8 PB / best segments · F9 show / hide panel
+ */
+
+(() => {
+    'use strict';
+
+    const VERSION = '3.0.0';
+    const TAG = '[SS Records]';
+    const log = (...a) => console.log(TAG, ...a);
+    const warned = new Set();
+    // Once per key, so a broken hook doesn't flood the console.
+    const warn = (key, ...a) => { if (warned.has(key)) return; warned.add(key); console.warn(TAG, ...a); };
+
+    // Storage keys. The ss-parkour-mod names are kept so settings and PBs carry over.
+    const PREF_ENABLED = 'ssoEnabled';
+    const PREF_SPLITS = 'ssoShowSplits';
+    const PREF_BEST_VIEW = 'ssoBestView';
+    const PREF_RESET_KEY = 'ssoResetKey';
+    const PREF_RECORD = 'ssrRecord';        // public: which record the panel shows
+    const STORE_PREFIX = 'ssoSplits:';      // parkour PB / golds, per map file
+    const REC_PREFIX = 'ssrRecord:';        // public PB / golds, per record id
+    const RUNS_PREFIX = 'ssrRuns:';         // recent run logs, per map file / 'public'
+    const RUNS_MAX = 100;
+
+    const SETTING_ID = 'ssoOffline';
+    const SETTING_LOC = 'sso_settings_offline';
+    const SETTING_LABEL = 'Offline private games';
+    const RESET_ID = 'ssoReset';
+    const RESET_LOC = 'sso_keybind_reset';
+    const RESET_LABEL = 'Reset Run';
+    const DEFAULT_RESET_KEY = { code: 'Backspace', label: 'BACKSPACE' };
+
+    const TICK_MS = 1000 / 30;            // engine physics step
+    const EGG = { half: 0.25, height: 0.6 }; // egg hitbox: 0.5 wide, 0.6 tall, from the feet
+    const CAMERA_ABOVE_FEET = 0.32;       // play_offline's y is the editor camera: feet = y − 0.32
+    const SPAWN_LIFT = 0.05;              // spawn a little above the floor
+    const MAX_ROWS = 10;                  // panel rows shown at once (the last split always shows)
+
+    // Split routes, keyed by map filename. Each split ends when the egg crosses its
+    // zone: { plane: [axis, at] } – feet pass `at` going +axis (0=x, 1=y, 2=z) – or
+    // { cell: [x, y, z] } – any part of the egg touches that block. The last
+    // segment ends at the finish. `face` is the spawn yaw (0 = facing −z, π/2 = −x).
+    // Maps without a route get one "Finish" segment and face −z.
+    const ROUTES = {
+        // Parkour - Easy: nine lanes along x, separated by blue walls at
+        // z = 3, 8, 12, 16, 20, 24, 28, 32; a split is the far face of each wall.
+        // Both spawns are at x = 16 and the course starts west, up the stairs at x = 12–13.
+        parkour1: {
+            face: Math.PI / 2,
+            splits: [
+                ['Blocks', { plane: [2, 4] }], ['Boxes', { plane: [2, 9] }],
+                ['Invis', { plane: [2, 13] }], ['Bouncers', { plane: [2, 17] }],
+                ['Walls', { plane: [2, 21] }], ['Ladders', { plane: [2, 25] }],
+                ['Crates', { plane: [2, 29] }], ['Triple', { plane: [2, 33] }],
+            ],
+            last: 'End',
+        },
+        // Parkour - Medium: a tower with floor slabs at y = 4, 9, 12, 18, 22, 27; a
+        // split is getting up onto the next slab. Spawns face the x = 6–7 corridor
+        // (a wall at x = 5 blocks the other way).
+        parkour2: {
+            face: 0,
+            splits: [
+                ['Lucky Block', { plane: [1, 5] }], ['Aztec', { plane: [1, 10] }],
+                ['Castle', { plane: [1, 13] }], ['Boxes', { plane: [1, 19] }],
+                ['Crates', { plane: [1, 23] }], ['Ladders', { plane: [1, 28] }],
+            ],
+            last: 'End',
+        },
+        // Parkour - Hard: splits at the two Blue Wizard coins (scavenger.coin) on the
+        // ground; the finish is the tetris-ringed tube above the pad at (6, 6, 7).
+        // Spawns face the crate staircase (−z).
+        parkour3: {
+            face: 0,
+            splits: [['no-clip', { cell: [3, 3, 0] }], ['Neo', { cell: [7, 3, 6] }]],
+            last: 'shroom',
+        },
+    };
+
+    // Public-lobby records. `kills`: the life's Nth kill finishes it; every kill is a split.
+    // `modes`: null = every game mode, or a list of gameType numbers (hud.game.gameType).
+    const RECORDS = [
+        { id: 'ks10', name: 'Fastest 10 killstreak', type: 'killstreak', kills: 10, modes: null },
+        { id: 'ks20', name: 'Fastest 20 killstreak', type: 'killstreak', kills: 20, modes: null },
+    ];
+
+    // Where a public-lobby timestamp comes from. Swappable: one entry per source.
+    const CLOCKS = {
+        receipt: { id: 'receipt', now: () => performance.now() },   // the page receives the worker's frame message
+    };
+    const clock = CLOCKS.receipt;
+
+    const PANEL_CSS = `
+        /* LiveSplit-style splits panel. Hidden while the pause menu is open. */
+        #ssoSplits {
+            position: fixed; left: 15px; top: 52px; width: 270px; z-index: 50;
+            background: linear-gradient(#2b2b2b, #0d0d0d); color: #fff;
+            font: 600 15px/1.25 Nunito, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums;
+            border-radius: 6px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.45);
+            pointer-events: none; user-select: none;
+        }
+        #ssoSplits .sso-head { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; background: #1a1a1a; font-size: 14px; }
+        #ssoSplits .sso-title { font-weight: 800; }
+        #ssoSplits .sso-att { color: #aaa; white-space: nowrap; }
+        #ssoSplits .sso-mode { color: #d8af1f; font-size: 11px; letter-spacing: .04em; }
+        #ssoSplits .sso-practice { padding: 3px 10px; background: #5a3d00; color: #ffd27a; font-size: 12px; }
+        #ssoSplits .sso-row { display: grid; grid-template-columns: 1fr 72px 72px; padding: 3px 10px; border-top: 1px solid #1f1f1f; }
+        #ssoSplits .sso-gap { border-top: 2px solid #555; }
+        #ssoSplits .sso-cur { background: linear-gradient(#3373f4, #153574); }
+        #ssoSplits .sso-d, #ssoSplits .sso-t { text-align: right; }
+        #ssoSplits .ahead-gain { color: #00cc36; }
+        #ssoSplits .ahead-lose { color: #52cc73; }
+        #ssoSplits .behind-gain { color: #cc5c52; }
+        #ssoSplits .behind-lose { color: #cc1200; }
+        #ssoSplits .gold { color: #d8af1f; }
+        #ssoSplits .sso-timer { padding: 2px 10px; text-align: right; font: 800 30px/1.15 Nunito, "Segoe UI", sans-serif; border-top: 1px solid #333; }
+        #ssoSplits .sso-timer.sso-ended { color: #aaa; }
+        #ssoSplits .sso-timer.sso-finished { color: #5dff7a; }
+        #ssoSplits .sso-foot { display: flex; justify-content: space-between; padding: 3px 10px; border-top: 1px solid #333; font-size: 14px; }
+        #ssoSplits .sso-small { font-size: 11px; color: #888; }
+        #ssoSplits .sso-reset { pointer-events: auto; cursor: pointer; text-decoration: underline; }
+        body:has(.is-paused) #ssoSplits { display: none !important; }
+    `;
+    const OFFLINE_CSS = `
+        /* Timer replaces the best-streak counter. */
+        #shellStreakContainer > :not(#ssoTimer) { display: none !important; }
+        #ssoTimer { font-variant-numeric: tabular-nums; letter-spacing: .02em; white-space: nowrap; }
+        #ssoTimer.sso-finished { color: #5dff7a !important; }
+        /* Meaningless offline: team scores, and Chick'n Winner. */
+        #teamScores, #chw-home, #chw-game-screen { display: none !important; }
+    `;
+
+    const params = new URLSearchParams(location.search);
+    const IS_OFFLINE_PAGE = params.has('testMap') && params.has('sso');
+
+    // ------------------------------------------------------------------ helpers
+
+    const pref = (k, def) => {
+        try { const v = localStorage.getItem(k); return v === null ? def : v === '1'; } catch { return def; }
+    };
+    const setPref = (k, v) => { try { localStorage.setItem(k, v ? '1' : '0'); } catch {} };
+    const loadJSON = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? def : v; } catch { return def; } };
+    const saveJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { warn('save:' + k, `could not save ${k}`, e); } };
+    const round1 = x => Math.round(x * 10) / 10;
+
+    const whenReady = (test, cb, every = 100) => {
+        const t = setInterval(() => { let ok = false; try { ok = test(); } catch {} if (ok) { clearInterval(t); cb(); } }, every);
+    };
+
+    const addStyle = (id, css) => {
+        if (document.getElementById(id)) return;
+        const s = document.createElement('style');
+        s.id = id;
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+    };
+
+    let toastEl = null, toastTimer = 0;
+    function toast(msg) {
+        if (!document.body) return;
+        if (!toastEl) {
+            toastEl = document.createElement('div');
+            toastEl.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;' +
+                'background:rgba(0,0,0,.75);color:#fff;font:600 14px/1.3 sans-serif;padding:6px 12px;border-radius:6px;' +
+                'pointer-events:none;transition:opacity .2s';
+            document.body.appendChild(toastEl);
+        }
+        toastEl.textContent = msg;
+        toastEl.style.opacity = '1';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 1800);
+    }
+
+    function fmtTime(ms) {
+        const total = Math.round(ms);
+        const m = Math.floor(total / 60000), s = Math.floor(total / 1000) % 60, milli = total % 1000;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(milli).padStart(3, '0')}`;
+    }
+    function fmtSplit(ms) {
+        const total = Math.round(ms);
+        const m = Math.floor(total / 60000), s = Math.floor(total / 1000) % 60, milli = String(total % 1000).padStart(3, '0');
+        return m ? `${m}:${String(s).padStart(2, '0')}.${milli}` : `${s}.${milli}`;
+    }
+    const fmtDelta = ms => (ms < 0 ? '−' : '+') + fmtSplit(Math.abs(ms));
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+    // Keeps the last RUNS_MAX run logs under one key.
+    function appendRun(key, entry) {
+        const list = loadJSON(RUNS_PREFIX + key, []);
+        list.push(entry);
+        if (list.length > RUNS_MAX) list.splice(0, list.length - RUNS_MAX);
+        saveJSON(RUNS_PREFIX + key, list);
+    }
+
+    // { code, label } or null when unbound.
+    function resetKey() {
+        try {
+            const v = localStorage.getItem(PREF_RESET_KEY);
+            return v === null ? DEFAULT_RESET_KEY : JSON.parse(v);
+        } catch { return DEFAULT_RESET_KEY; }
+    }
+
+    const typing = () => {
+        const ae = document.activeElement;
+        return !!ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
+    };
+
+    // ------------------------------------------------------------ splits model
+
+    function emptyStore(names) {
+        return { names, attempts: 0, completed: 0, pb: null, best: names.map(() => null) };
+    }
+
+    // A changed set of segment names starts a fresh record rather than comparing
+    // against the wrong splits.
+    function loadStore(key, names) {
+        const st = loadJSON(key, null);
+        if (st && JSON.stringify(st.names) === JSON.stringify(names)) return st;
+        return emptyStore(names);
+    }
+
+    // PB, best segments and attempts for one set of splits, plus the run in progress.
+    // Split times are ms from the run's start; null = skipped.
+    class SplitSet {
+        constructor(key, names) {
+            this.key = key;
+            this.names = names;
+            this.store = loadStore(key, names);
+            this.run = null;
+        }
+        save() { saveJSON(this.key, this.store); }
+
+        start(practice = false, extra = {}) {
+            this.run = { state: 'running', time: 0, splits: [], segs: [], prevBest: [], golds: {}, practice, ...extra };
+            if (!practice) { this.store.attempts++; this.save(); }
+            return this.run;
+        }
+
+        // Marks splits before `n` as skipped.
+        skipTo(n) {
+            while (this.run.splits.length < n) this.run.splits.push(null);
+        }
+
+        // Records the next split. A best segment ("gold") is saved at once.
+        split(time) {
+            const r = this.run, st = this.store, i = r.splits.length;
+            const prev = i === 0 ? 0 : r.splits[i - 1];
+            r.splits.push(time);
+            const seg = prev === null ? null : time - prev;
+            r.segs[i] = seg;
+            r.prevBest[i] = st.best[i];
+            if (r.practice || seg === null) return;   // segment not comparable
+            if (st.best[i] === null || seg < st.best[i]) {
+                st.best[i] = seg;
+                r.golds[i] = true;
+                this.save();
+            }
+        }
+
+        // The final split. Returns { practice } or { pb, old } (old = previous PB time or null).
+        finish(time) {
+            const r = this.run, st = this.store;
+            r.time = time;
+            this.skipTo(this.names.length - 1);
+            this.split(time);
+            r.state = 'finished';
+            if (r.practice) return { practice: true };
+            st.completed++;
+            const old = st.pb ? st.pb[st.pb.length - 1] : null;
+            const pb = old === null || time < old;
+            if (pb) st.pb = r.splits.slice();
+            this.save();
+            return { pb, old };
+        }
+
+        // The run stops but stays on the panel (public: the life ended).
+        stop() { if (this.run && this.run.state === 'running') this.run.state = 'stopped'; }
+        // The run is thrown away (parkour: reset / Esc).
+        abandon() { if (this.run && this.run.state !== 'finished') this.run = null; }
+        reset() { this.store = emptyStore(this.names); this.save(); }
+    }
+
+    // ------------------------------------------------------------------- panel
+
+    // Which rows to draw when there are more than MAX_ROWS: a window around `focus`
+    // (the current split, or where the run got to) with one row of lookahead, plus the
+    // last split, always.
+    function visibleRows(n, focus) {
+        const all = [...Array(n).keys()];
+        if (n <= MAX_ROWS) return all;
+        const body = MAX_ROWS - 1;
+        const start = Math.min(Math.max(focus - (body - 2), 0), n - 1 - body);
+        return [...all.slice(start, start + body), n - 1];
+    }
+
+    // LiveSplit-style panel: segment | delta vs PB (or best segment) | split time.
+    // p: { sp: SplitSet, title, place(el), hint, practice, timer, onReset, resetLabel }
+    function renderPanel(p) {
+        if (!document.body) return;
+        addStyle('ssoPanelStyle', PANEL_CSS);
+        let el = document.getElementById('ssoSplits');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'ssoSplits';
+            el.addEventListener('click', e => {
+                if (e.target.classList.contains('sso-reset') && el._onReset) el._onReset();
+            });
+            document.body.appendChild(el);
+        }
+        el._onReset = p.onReset;
+        el.style.display = pref(PREF_SPLITS, true) ? '' : 'none';
+        if (el.style.display) return;
+        try { p.place(el); } catch {}
+
+        const sp = p.sp, r = sp.run, st = sp.store, names = sp.names, pb = st.pb;
+        const cur = r && r.state === 'running' ? r.splits.length : -1;
+        const bestView = pref(PREF_BEST_VIEW, false);
+        const live = r ? r.time : 0;
+        let rows = '', prevIdx = -1;
+        const focus = cur >= 0 ? cur : r ? Math.min(r.splits.length, names.length - 1) : 0;
+        for (const i of visibleRows(names.length, focus)) {
+            let delta = '', time = '', cls = '';
+            const done = r && i < r.splits.length;
+            if (bestView) {
+                // Segment durations: this run's where done, otherwise your best.
+                if (done) {
+                    const seg = r.segs[i], was = r.prevBest[i];
+                    time = seg === null || seg === undefined ? '-' : fmtSplit(seg);
+                    if (seg !== null && seg !== undefined && was !== null && was !== undefined) {
+                        delta = fmtDelta(seg - was);
+                        cls = seg < was ? 'gold' : 'behind-lose';
+                    }
+                    if (r.golds[i]) cls = 'gold';
+                } else {
+                    time = st.best[i] !== null ? fmtSplit(st.best[i]) : '-';
+                    const start = i === 0 ? 0 : r && r.splits[i - 1];
+                    if (i === cur && st.best[i] !== null && start !== null && start !== undefined && live - start > st.best[i]) {
+                        delta = fmtDelta(live - start - st.best[i]);
+                        cls = 'behind-lose';
+                    }
+                }
+            } else if (done) {
+                const t = r.splits[i];
+                time = t === null ? '-' : fmtSplit(t);
+                if (t !== null && pb && pb[i] !== null) {
+                    const d = t - pb[i];
+                    const prevD = i > 0 && r.splits[i - 1] !== null && pb[i - 1] !== null ? r.splits[i - 1] - pb[i - 1] : 0;
+                    const gaining = d < prevD;
+                    cls = d < 0 ? (gaining ? 'ahead-gain' : 'ahead-lose') : (gaining ? 'behind-gain' : 'behind-lose');
+                    delta = fmtDelta(d);
+                }
+                if (r.golds[i]) cls = 'gold';
+            } else {
+                time = pb && pb[i] !== null ? fmtSplit(pb[i]) : '-';
+                // Live delta once the current segment is slower than the PB split.
+                if (i === cur && pb && pb[i] !== null && live > pb[i]) {
+                    delta = fmtDelta(live - pb[i]);
+                    cls = 'behind-lose';
+                }
+            }
+            const gap = prevIdx >= 0 && i !== prevIdx + 1 ? ' sso-gap' : '';
+            prevIdx = i;
+            rows += `<div class="sso-row${i === cur ? ' sso-cur' : ''}${gap}"><span class="sso-n">${esc(names[i])}</span>` +
+                `<span class="sso-d ${cls}">${delta}</span><span class="sso-t">${time}</span></div>`;
+        }
+        const sob = st.best.every(b => b !== null) ? fmtSplit(st.best.reduce((a, b) => a + b, 0)) : '-';
+        const timerCls = !r ? '' : r.state === 'finished' ? ' sso-finished' : r.state === 'stopped' ? ' sso-ended' : '';
+        el.innerHTML =
+            `<div class="sso-head"><span class="sso-title">${esc(p.title)}</span>` +
+            `<span class="sso-att">${bestView ? '<span class="sso-mode">BEST SEGS</span> ' : ''}${st.attempts}</span></div>` +
+            (p.practice ? `<div class="sso-practice">${esc(p.practice)}</div>` : '') +
+            rows +
+            (p.timer ? `<div class="sso-timer${timerCls}">${fmtSplit(live)}</div>` : '') +
+            `<div class="sso-foot"><span>Sum of Best</span><span>${sob}</span></div>` +
+            `<div class="sso-foot"><span>Personal Best</span><span>${pb ? fmtSplit(pb[pb.length - 1]) : '-'}</span></div>` +
+            `<div class="sso-foot sso-small"><span>${esc(p.hint)} · ${st.completed}/${st.attempts} finished</span>` +
+            `<span class="sso-reset" title="${esc(p.resetLabel || 'Reset these splits')}">reset</span></div>`;
+    }
+
+    // ------------------------------------------------------- settings checkbox
+
+    // Settings → More options renders vueData.settingsUi.togglers.misc; each entry
+    // is {id, locKey, value} labelled by vueData.loc[locKey]. Save calls
+    // extern.applyUiSettings(settingsUi, original); Cancel restores a deep clone.
+    function installSettingsToggle() {
+        whenReady(() => window.extern && typeof extern.applyUiSettings === 'function' && window.vueData && vueData.settingsUi, () => {
+            const ensure = () => {
+                const loc = vueData.loc;
+                if (loc && loc[SETTING_LOC] !== SETTING_LABEL) loc[SETTING_LOC] = SETTING_LABEL;
+                if (loc && loc[RESET_LOC] !== RESET_LABEL) loc[RESET_LOC] = RESET_LABEL;
+                const ui = vueData.settingsUi;
+                const misc = ui && ui.togglers && ui.togglers.misc;
+                if (misc && !misc.some(e => e.id === SETTING_ID)) {
+                    misc.push({ id: SETTING_ID, locKey: SETTING_LOC, value: pref(PREF_ENABLED, true) });
+                }
+                // Settings → Keybindings renders controls.keyboard.game; capturing a key
+                // there unbinds it from anything else. The engine ignores actions it
+                // doesn't know, so the offline page handles this one.
+                const keys = ui && ui.controls && ui.controls.keyboard && ui.controls.keyboard.game;
+                if (keys && !keys.some(e => e.id === RESET_ID)) {
+                    keys.push({ id: RESET_ID, side: 'left', locKey: RESET_LOC, value: resetKey() });
+                }
+            };
+            ensure();
+            // settingsUi is replaced on Cancel and loc on language change – keep re-adding.
+            setInterval(ensure, 1000);
+
+            const origApply = extern.applyUiSettings;
+            extern.applyUiSettings = function (settingsUi) {
+                try {
+                    const entry = settingsUi && settingsUi.togglers && settingsUi.togglers.misc &&
+                        settingsUi.togglers.misc.find(e => e.id === SETTING_ID);
+                    if (entry) setPref(PREF_ENABLED, !!entry.value);
+                    const key = settingsUi && settingsUi.controls && settingsUi.controls.keyboard &&
+                        settingsUi.controls.keyboard.game.find(e => e.id === RESET_ID);
+                    if (key) localStorage.setItem(PREF_RESET_KEY, JSON.stringify(key.value || null));
+                } catch (e) { warn('applyUi', 'could not read our settings', e); }
+                return origApply.apply(this, arguments);
+            };
+        });
+    }
+
+    // ---------------------------------------------------------------- home page
+
+    function homePage() {
+        whenReady(() => window.extern && typeof extern.play === 'function' && window.vueData && vueData.maps && vueData.playTypes, () => {
+            const origPlay = extern.play;
+            extern.play = function (opts) {
+                if (pref(PREF_ENABLED, true) && opts && opts.playType === vueData.playTypes.createPrivate) {
+                    launchOffline(vueData.maps, opts.mapIdx).catch(e => {
+                        console.error(TAG, 'offline launch failed, falling back to online', e);
+                        origPlay.apply(this, arguments);
+                    });
+                    return;
+                }
+                return origPlay.apply(this, arguments);
+            };
+            log(`v${VERSION} ready – offline private games ${pref(PREF_ENABLED, true) ? 'ON' : 'OFF'} (Settings → More options)`);
+        });
+    }
+
+    async function launchOffline(maps, mapIdx) {
+        const map = maps[mapIdx] || maps[Math.floor(Math.random() * maps.length)];
+        const json = await fetch(`maps/${map.filename}.json?${map.hash}`).then(r => r.json());
+
+        const spawns = Object.keys(json.data)
+            .filter(k => /^SPECIAL\.spawn/i.test(k))
+            .flatMap(k => json.data[k]);
+        const s = spawns.length
+            ? spawns[Math.floor(Math.random() * spawns.length)]
+            : { x: json.width / 2 | 0, y: json.height, z: json.depth / 2 | 0 };
+        const route = ROUTES[map.filename];
+
+        // x, y, z are the editor camera in cells: the feet land centred in the cell,
+        // CAMERA_ABOVE_FEET below y.
+        const q = new URLSearchParams({
+            testMap: '1', sso: map.filename, ssoHash: map.hash,
+            x: s.x, y: +(+s.y + CAMERA_ABOVE_FEET + SPAWN_LIFT).toFixed(3), z: s.z,
+            pitch: 0, yaw: route ? route.face : 0,
+        });
+        location.assign(`${location.pathname}?${q}`);
+    }
+
+    // ------------------------------------------------------------- offline page
+
+    function offlinePage() {
+        const file = params.get('sso');
+        const hash = params.get('ssoHash') || '';
+        const mapUrl = `maps/${file}.json?${hash}`;
+        const lightUrl = `maps/${file}.lightmap?${hash}`;
+
+        // --- Serve the map files in place of localStorage --------------------
+        const cache = {};
+        const toJsonArray = bytes => '[' + Array.prototype.join.call(bytes, ',') + ']';
+        fetch(mapUrl).then(r => r.text()).then(t => { cache.mapBackup ??= t; }).catch(() => {});
+        fetch(lightUrl).then(r => r.arrayBuffer()).then(b => { cache.lightmap ??= toJsonArray(new Uint8Array(b)); }).catch(() => {});
+
+        // Sync fallback in case the engine asks before the prefetch lands.
+        const syncGet = (url, binary) => {
+            const x = new XMLHttpRequest();
+            x.open('GET', url, false);
+            if (binary) x.overrideMimeType('text/plain; charset=x-user-defined');
+            x.send();
+            if (x.status !== 200) throw new Error(`${TAG} ${url} -> ${x.status}`);
+            if (!binary) return x.responseText;
+            const s = x.responseText, out = new Uint8Array(s.length);
+            for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+            return toJsonArray(out);
+        };
+
+        const origGetItem = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) {
+            if (this === window.localStorage) {
+                if (key === 'mapBackup') return cache.mapBackup ??= syncGet(mapUrl, false);
+                if (key === 'lightmap') return cache.lightmap ??= syncGet(lightUrl, true);
+            }
+            return origGetItem.call(this, key);
+        };
+
+        // --- Engine hooks -------------------------------------------------------
+        const EPS = 0.01;                     // ms past a tick boundary that we step at
+        const MAX_CATCHUP = 3000;             // ticks stepped in one frame before giving up
+        const REJOIN_EVENTS = new Set(['joined', 'playerAdded', 'ready']);
+        const eng = {
+            game: null,
+            next: null,         // engine time of the next tick step (latest possible boundary + EPS)
+            slack: 0,           // how much earlier than `next − EPS` that boundary might be
+            lastCall: null,     // engine time of the last frame() call
+            stepPos: null,      // feet after the last tick we stepped
+            hud: null,          // HUD after the last tick
+            home: null,         // the page's own play_offline(...) arguments: the map's real start
+            suppress: 0,        // until this time, hide re-join events (our own play_offline)
+            ready: false,
+            ticks: 0,           // ticks stepped (debug)
+            resyncs: 0,         // times a tick ran outside our steps and we re-aligned (debug)
+        };
+
+        // Make the engine use its own no-worker path, so the Game object lives on this page.
+        try { delete HTMLCanvasElement.prototype.transferControlToOffscreen; } catch {}
+        if (typeof HTMLCanvasElement !== 'undefined' && 'transferControlToOffscreen' in HTMLCanvasElement.prototype) {
+            warn('worker', 'could not keep the engine on the page – the run timer is off');
+        }
+
+        // wasm-bindgen registers each Game with a FinalizationRegistry in its constructor.
+        const FR = window.FinalizationRegistry;
+        if (typeof FR === 'function' && FR.prototype && typeof FR.prototype.register === 'function') {
+            const origRegister = FR.prototype.register;
+            FR.prototype.register = function (target) {
+                try {
+                    if (target && typeof target.hud === 'function' && typeof target.frame === 'function' &&
+                        typeof target.play_offline === 'function' && typeof target.command === 'function') onGame(target);
+                } catch (e) { warn('hook', 'engine hook failed – the run timer is off', e); }
+                return origRegister.apply(this, arguments);
+            };
+        } else {
+            warn('fr', 'FinalizationRegistry not found – the run timer is off');
+        }
+
+        const wrap = (obj, name, make) => {
+            const orig = obj[name];
+            if (typeof orig !== 'function') { warn('wrap:' + name, `Game.${name} not found (game updated?)`); return; }
+            obj[name] = make(orig);
+        };
+
+        function onGame(game) {
+            eng.game = game;
+            eng.next = null;
+            eng.slack = 0;
+            eng.lastCall = null;
+            const proto = Object.getPrototypeOf(game);
+            if (proto.__ssrHooked) return;
+            proto.__ssrHooked = true;
+            wrap(proto, 'frame', orig => function (now, w, h) {
+                return this === eng.game ? engineFrame(this, orig, now, w, h) : orig.apply(this, arguments);
+            });
+            wrap(proto, 'command', orig => function (json) {
+                const r = orig.apply(this, arguments);
+                if (this === eng.game) { try { onCommand(json); } catch (e) { warn('command', 'command hook failed', e); } }
+                return r;
+            });
+            wrap(proto, 'play_offline', orig => function () {
+                if (this === eng.game && !eng.home) eng.home = [...arguments];
+                return orig.apply(this, arguments);
+            });
+            wrap(proto, 'events', orig => function () {
+                const s = orig.apply(this, arguments);
+                return this === eng.game ? filterEvents(s) : s;
+            });
+            log('engine hooked (runs on the page)');
+        }
+
+        const readHud = game => {
+            try { return JSON.parse(game.hud()); } catch (e) { warn('hud', 'could not read the HUD', e); return null; }
+        };
+        const samePos = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+        // `frame(now)` runs every tick due by `now`. We run them ourselves, one per call
+        // and just past each 33.3 ms boundary of the engine's tick clock (which starts at
+        // its first frame), reading the HUD after each. Then the real call draws, kept
+        // short of the next boundary so it never runs a tick itself.
+        function engineFrame(game, orig, now, w, h) {
+            if (typeof now !== 'number' || !isFinite(now)) return orig.call(game, now, w, h);
+            if (eng.next === null) eng.next = now + TICK_MS + EPS;
+            let n = 0;
+            while (eng.next <= now && n < MAX_CATCHUP) {
+                orig.call(game, eng.next, 0, 0);
+                eng.lastCall = eng.next;
+                eng.next += TICK_MS;
+                n++;
+                eng.ticks++;
+                try { onTick(game); } catch (e) { warn('tick', 'tick handler failed', e); }
+            }
+            if (eng.next <= now) {
+                // Stalled for minutes: let the engine catch up alone and start over.
+                warn('stall', 'long stall – run abandoned');
+                pk.abandon('stall');
+                eng.next = now + TICK_MS + EPS;
+                eng.slack = 0;
+                eng.lastCall = now;
+                return orig.call(game, now, w, h);
+            }
+            const prevCall = eng.lastCall;
+            const drawAt = Math.max(prevCall ?? now, Math.min(now, eng.next - eng.slack - 2 * EPS));
+            const r = orig.call(game, drawAt, w, h);
+            eng.lastCall = drawAt;
+            // Safety net: if a tick ran inside the drawing call anyway (we moved without a
+            // step), the engine's tick clock isn't where we assumed. Its boundary lies
+            // between the previous call and this one: step after that window from now on,
+            // and draw before it.
+            if (eng.stepPos && pk.running() && prevCall !== null) {
+                const hud = readHud(game);
+                if (hud && hud.inPlay && Array.isArray(hud.pos) && !samePos(hud.pos, eng.stepPos)) {
+                    eng.resyncs++;
+                    eng.next = drawAt + TICK_MS + EPS;
+                    eng.slack = Math.min(drawAt - prevCall, TICK_MS / 2);
+                    warn('resync', 'tick clock re-aligned (one split may be off by up to a tick)');
+                    eng.ticks++;
+                    try { onTick(game); } catch (e) { warn('tick', 'tick handler failed', e); }   // count the tick that slipped through
+                }
+            }
+            return r;
+        }
+
+        function onTick(game) {
+            const hud = readHud(game);
+            if (!hud) return;
+            eng.hud = hud;
+            eng.stepPos = hud.pos;
+            if (!eng.ready && hud.ready) { eng.ready = true; onReady(); }
+            pk.tick(hud);
+        }
+
+        function onCommand(json) {
+            let t = null;
+            try { t = JSON.parse(json).t; } catch {}
+            if (t === 'respawn') {
+                // The respawn happens inside command(): the HUD already has the spawn.
+                const hud = readHud(eng.game);
+                if (hud && hud.pos) eng.stepPos = hud.pos;
+                pk.onRespawn(hud);
+            } else if (t === 'removeFromPlay') {
+                pk.abandon('left play');
+            }
+        }
+
+        // play_offline() again (F6 / F7) re-joins: the page would answer the new `ready`
+        // with its pause menu. Hide those events for a moment.
+        function filterEvents(s) {
+            if (!eng.suppress || s === '[]' || typeof s !== 'string') return s;
+            if (performance.now() > eng.suppress) { eng.suppress = 0; return s; }
+            let list;
+            try { list = JSON.parse(s); } catch { return s; }
+            const kept = list.filter(e => !(e && REJOIN_EVENTS.has(e.t)));
+            if (list.some(e => e && e.t === 'ready')) eng.suppress = 0;
+            return kept.length === list.length ? s : JSON.stringify(kept);
+        }
+
+        function playOffline(args) {
+            eng.suppress = performance.now() + 3000;
+            eng.game.play_offline(...args);
+        }
+
+        // Test mode never takes down the site's loading screen (its startup check waits
+        // for the menu's paper doll, which test mode doesn't load).
+        let loaderHidden = false;
+        function hideLoader() {
+            if (loaderHidden) return;
+            loaderHidden = true;
+            try { if (window.Loader && typeof Loader.hide === 'function') Loader.hide(); } catch (e) { warn('loader', 'Loader.hide failed', e); }
+            try { if (window.vueApp && typeof vueApp.hideSpinner === 'function') vueApp.hideSpinner(); } catch {}
+        }
+        function onReady() {
+            hideLoader();
+            pk.setup();
+            pk.render();
+        }
+        // Without the engine hook: hide it once the game canvas shows.
+        whenReady(() => {
+            const c = document.getElementById('rustCanvas');
+            return !!c && c.style.display !== 'none' && performance.now() > 4000;
+        }, () => setTimeout(hideLoader, 1500), 500);
+
+        // --- Run timer & splits ------------------------------------------------
+        const pk = window.__ssrParkour = {
+            setupDone: false,
+            route: null,        // { face, zones, names }
+            finish: null,
+            sp: null,           // SplitSet
+            mapName: file,
+            practice: false,    // started at a practice spawn (F7)
+
+            setup() {
+                if (this.setupDone) return true;
+                if (!cache.mapBackup) return false;
+                this.finish = computeFinish(cache.mapBackup);
+                try { this.mapName = JSON.parse(cache.mapBackup).name || file; } catch {}
+                const def = ROUTES[file];
+                this.route = def
+                    ? { face: def.face, zones: def.splits.map(([, z]) => compileZone(z)), names: [...def.splits.map(s => s[0]), def.last] }
+                    : { zones: [], names: ['Finish'] };
+                this.sp = new SplitSet(STORE_PREFIX + file, this.route.names);
+                this.setupDone = true;
+                return true;
+            },
+
+            running() { const r = this.sp && this.sp.run; return !!r && (r.state === 'armed' || r.state === 'running'); },
+
+            // After every respawn (Play, Reset Run, F6): a fresh run from where we stand.
+            onRespawn(hud) {
+                if (!this.setup()) return;
+                this.abandon('respawn');
+                if (hud && hud.inPlay === false) return;   // the respawn was refused
+                const pos = hud && Array.isArray(hud.pos) ? hud.pos : null;
+                // Plane splits already behind a practice spawn are skipped up front.
+                const zones = this.route.zones;
+                let next = 0;
+                while (pos && next < zones.length && zones[next].type === 'axis' && pos[zones[next].axis] >= zones[next].at) next++;
+                // The respawn already happened (inside command()), so we start at the spawn:
+                // t = 0, and the first tick's movement counts. Without a position, the first
+                // tick becomes t = 0 instead.
+                const r = this.sp.start(this.practice, {
+                    state: pos ? 'running' : 'armed', ticks: 0, prev: pos ? [+pos[0], +pos[1], +pos[2]] : null, next,
+                    log: {
+                        v: VERSION, kind: 'parkour', map: file, hash, when: Date.now(), practice: this.practice,
+                        start: pos ? { pos, yaw: hud.look ? hud.look[0] : null } : null,
+                        splits: [], result: null,
+                    },
+                });
+                this.sp.skipTo(next);
+                r.time = 0;
+                this.render();
+            },
+
+            abandon(why) {
+                const r = this.sp && this.sp.run;
+                if (!r || r.state === 'finished') return;
+                if (r.state === 'running' && r.log) this.saveLog(r, why);
+                this.sp.abandon();
+                this.render();
+            },
+
+            saveLog(r, result) {
+                r.log.result = result;
+                r.log.ticks = r.ticks;
+                r.log.time = Math.round(r.time * 1000) / 1000;
+                appendRun(file, r.log);
+            },
+
+            // Once per physics tick, after it ran: hud.pos is our feet.
+            tick(hud) {
+                const r = this.sp && this.sp.run;
+                if (!r || (r.state !== 'armed' && r.state !== 'running')) return;
+                if (hud.inPlay === false) { this.abandon('left play'); return; }
+                const p = hud.pos;
+                if (!Array.isArray(p)) { warn('pos', 'the HUD has no position – the run timer is off'); return; }
+                const cur = [+p[0], +p[1], +p[2]];
+                if (r.state === 'armed') {
+                    // First step since the respawn: this is t = 0.
+                    r.state = 'running';
+                    r.prev = cur;
+                    this.renderTimer();
+                    return;
+                }
+                r.ticks++;
+                const at = t => (r.ticks - 1 + t) * TICK_MS;
+                if (r.ticks === 1 && Math.hypot(cur[0] - r.prev[0], cur[1] - r.prev[1], cur[2] - r.prev[2]) > 2) {
+                    // The respawn landed a tick late (we started from where we were before it).
+                    r.prev = cur;
+                    r.time = TICK_MS;
+                    this.renderTimer();
+                    return;
+                }
+
+                // Checkpoints: the first remaining zone crossed this step counts, and any
+                // before it are recorded as skipped (several can fall in one step).
+                const zones = this.route.zones;
+                for (let n = r.next; n < zones.length;) {
+                    const t = crossing(zones[n], r.prev, cur);
+                    if (t === null) { n++; continue; }
+                    this.sp.skipTo(n);
+                    this.split(at(t), r.ticks - 1 + t);
+                    n = r.next;
+                }
+
+                const f = this.finish && crossing(this.finish, r.prev, cur);
+                if (f !== null && f !== undefined) {
+                    const time = at(f);
+                    r.log.splits.push([this.route.names.length - 1, +(r.ticks - 1 + f).toFixed(4), +time.toFixed(3)]);
+                    const res = this.sp.finish(time);
+                    r.next = this.route.names.length;
+                    this.finished(r, res);
+                } else {
+                    r.time = r.ticks * TICK_MS;
+                }
+                r.prev = cur;
+                this.renderTimer();
+            },
+
+            split(time, tick) {
+                const r = this.sp.run, i = r.splits.length;
+                r.log.splits.push([i, +tick.toFixed(4), +time.toFixed(3)]);
+                this.sp.split(time);
+                r.next = Math.max(r.next, i + 1);
+            },
+
+            finished(r, res) {
+                this.saveLog(r, 'finished');
+                const names = this.route.names;
+                log(`run finished${r.practice ? ' (practice)' : ''}: ${fmtTime(r.time)} (${r.ticks} ticks)`,
+                    r.splits.map((t, i) => `${names[i]} ${t === null ? '-' : fmtSplit(t)}`).join(' | '));
+                if (res.practice) { toast(`Practice – ${fmtTime(r.time)}`); return; }
+                if (res.pb) {
+                    this.sp.store.pbLog = r.log;
+                    this.sp.save();
+                    toast(res.old !== null ? `New PB! ${fmtTime(r.time)} (−${fmtSplit(res.old - r.time)})` : `First PB: ${fmtTime(r.time)}`);
+                } else {
+                    toast(`Finished – ${fmtTime(r.time)}`);
+                }
+            },
+
+            // Reset Run / F6: back to the start with a fresh run, without pausing.
+            restart() {
+                const g = eng.game;
+                if (!g || !this.setup()) return false;
+                this.abandon('reset');
+                g.command(JSON.stringify({ t: 'removeFromPlay' }));
+                g.command(JSON.stringify({ t: 'respawn' }));
+                return true;
+            },
+
+            // F7: the start moves to where we stand, facing where we look.
+            setPractice() {
+                const h = eng.hud;
+                if (!eng.game || !h || !h.inPlay || !Array.isArray(h.pos)) return false;
+                const [x, y, z] = h.pos;
+                const yaw = h.look ? +h.look[0] : 0;
+                const cls = eng.home ? eng.home[5] : 0;
+                playOffline([x - 0.5, y + CAMERA_ABOVE_FEET + SPAWN_LIFT, z - 0.5, yaw, 0, cls]);
+                this.practice = true;
+                return true;
+            },
+
+            // F6: the map's real start.
+            goHome() {
+                if (!eng.game) return false;
+                if (this.practice && eng.home) playOffline(eng.home);
+                this.practice = false;
+                return this.restart();
+            },
+
+            resetSplits() {
+                if (!this.setup()) return;
+                this.sp.reset();
+                this.render();
+            },
+
+            renderTimer() {
+                const box = document.getElementById('shellStreakContainer');
+                if (box) {
+                    addStyle('ssoOfflineStyle', OFFLINE_CSS);
+                    let el = document.getElementById('ssoTimer');
+                    if (!el || el.parentNode !== box) {
+                        el = el || document.createElement('span');
+                        el.id = 'ssoTimer';
+                        el.className = 'h1 text_yellow';
+                        box.appendChild(el);
+                    }
+                    const r = this.sp && this.sp.run;
+                    el.textContent = fmtTime(r ? r.time : 0);
+                    el.classList.toggle('sso-finished', !!r && r.state === 'finished');
+                }
+                this.render();
+            },
+
+            render() {
+                if (!this.setupDone) return;
+                const r = this.sp.run;
+                renderPanel({
+                    sp: this.sp,
+                    title: this.mapName,
+                    practice: r && r.practice ? 'PRACTICE – F6 for real start' : (this.practice ? 'Practice spawn set – Reset Run to use it' : ''),
+                    hint: `F8 ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · F9 hide`,
+                    resetLabel: "Reset this map's splits",
+                    onReset: () => { if (confirm(`Reset PB, best segments and attempts for ${this.mapName}?`)) this.resetSplits(); },
+                    place: el => {
+                        // Line up with the player list, just below the timer row.
+                        const timer = document.getElementById('shellStreakContainer');
+                        const list = document.getElementById('playerList');
+                        const tb = timer && timer.getBoundingClientRect(), lb = list && list.getBoundingClientRect();
+                        if (tb && tb.height) el.style.top = Math.round(tb.bottom + 8) + 'px';
+                        if (lb && lb.width) el.style.left = Math.round(lb.left) + 'px';
+                    },
+                });
+            },
+        };
+        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows };
+
+        // Draw 00:00.000 and the splits as soon as the game screen exists.
+        whenReady(() => document.getElementById('shellStreakContainer') && cache.mapBackup, () => { pk.setup(); pk.renderTimer(); }, 250);
+
+        // Losing mouse capture (Esc, alt-tab) abandons the run; Play starts a new one.
+        document.addEventListener('pointerlockchange', () => {
+            if (!document.pointerLockElement) pk.abandon('esc');
+        });
+
+        // Leaving goes back to the plain home page (test mode would stay on ?testMap).
+        whenReady(() => window.extern && typeof extern.leaveGame === 'function', () => {
+            extern.leaveGame = () => location.assign(location.pathname);
+        });
+
+        // The reset key (Settings → Keybindings → Reset Run) works mid-run, while the
+        // mouse is captured; a mouse button can be bound too ("MOUSE n").
+        const tryReset = code => {
+            const rk = resetKey();
+            if (!rk || rk.code !== code || !document.pointerLockElement) return false;
+            if (pk.restart()) toast(pk.practice ? 'Run restarted (practice spawn)' : 'Run restarted');
+            return true;
+        };
+        window.addEventListener('mousedown', e => {
+            if (tryReset('MOUSE ' + e.button)) { e.preventDefault(); e.stopPropagation(); }
+        }, true);
+
+        window.addEventListener('keydown', e => {
+            if (e.repeat || typing()) return;
+            if (tryReset(e.code)) { e.preventDefault(); e.stopPropagation(); return; }
+            if (!['F6', 'F7', 'F8', 'F9'].includes(e.key)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === 'F9') {
+                setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
+                pk.render();
+                return;
+            }
+            if (e.key === 'F8') {
+                setPref(PREF_BEST_VIEW, !pref(PREF_BEST_VIEW, false));
+                pk.render();
+                toast(pref(PREF_BEST_VIEW, false) ? 'Splits: best segments' : 'Splits: PB');
+                return;
+            }
+            if (!eng.game) { toast('The run timer is off (engine hook not found)'); return; }
+            if (e.key === 'F7') {
+                if (!pk.setPractice()) { toast('Click Play first'); return; }
+                const rk = resetKey();
+                toast(`Practice spawn set here – ${rk ? rk.label : 'Reset Run'} to use it, F6 for the real start`);
+                pk.render();
+                return;
+            }
+            // F6: back to the map's real start.
+            if (pk.goHome()) toast('Back to the real start');
+        }, true);
+
+        log(`v${VERSION} offline map: ${file}`);
+    }
+
+    // ------------------------------------------------------------------ public
+
+    // Public lobbies, read-only: watch the engine worker's messages and use only our
+    // own spawn / kill / death events.
+    function publicRecords() {
+        const pub = window.__ssrPublic = {
+            active: false,      // in a public match (hud.game.private === false)
+            game: null,         // hud.game: { gameType, mapIdx, private, … }
+            lastFrameAt: -1e9,
+            life: null,         // the current life's log
+            recs: RECORDS.map(def => ({
+                def,
+                sp: new SplitSet(REC_PREFIX + def.id, Array.from({ length: def.kills }, (_, i) => `Kill ${i + 1}`)),
+                on: false,      // counting in this life
+            })),
+            sel: 0,
+
+            onFrame(d, t) {
+                let hud;
+                try { hud = JSON.parse(d[4]); } catch { return; }
+                if (!hud || typeof hud !== 'object') return;
+                this.lastFrameAt = t;
+                const g = hud.game;
+                if (!g || g.private !== false) {
+                    if (this.active) { this.endLife(t, 'left game'); this.active = false; this.render(); }
+                    return;
+                }
+                this.active = true;
+                this.game = g;
+                if (d[3] && d[3] !== '[]') {
+                    let list = [];
+                    try { list = JSON.parse(d[3]); } catch {}
+                    for (const e of list) {
+                        if (!e) continue;
+                        if (e.t === 'respawned' && e.me) this.onSpawn(t);
+                        else if (e.t === 'killed' && e.isMeVictim) this.endLife(t, 'died');
+                        else if (e.t === 'killed' && e.isMeKiller) this.onKill(t, e);
+                        else if (e.t === 'ping' && this.life && !this.life.end && typeof e.ms === 'number') this.life.pings.push(Math.round(e.ms));
+                    }
+                }
+                const life = this.life;
+                if (life && !life.end) {
+                    if (hud.inPlay) life.seenInPlay = true;
+                    else if (life.seenInPlay) this.endLife(t, 'left play');   // paused / removed from play
+                }
+            },
+
+            onSpawn(t) {
+                this.endLife(t, 'respawned');
+                const g = this.game || {};
+                const maps = window.vueData && vueData.maps;
+                this.life = {
+                    v: VERSION, kind: 'life', when: Date.now(), clock: clock.id,
+                    mode: g.gameType, mapIdx: g.mapIdx, map: maps && maps[g.mapIdx] ? maps[g.mapIdx].name : null,
+                    spawnT: t, kills: [], pings: [], end: null, seenInPlay: false,
+                };
+                for (const rec of this.recs) {
+                    rec.on = !rec.def.modes || rec.def.modes.includes(g.gameType);
+                    if (rec.on) rec.sp.start(false, { log: this.life });
+                }
+                this.render();
+            },
+
+            onKill(t, e) {
+                const life = this.life;
+                if (!life || life.end) return;      // after our death: doesn't count
+                const time = t - life.spawnT;
+                life.kills.push([round1(time), e.killerStreak, e.killerDmgType]);
+                const n = life.kills.length;
+                for (const rec of this.recs) {
+                    if (!rec.on || rec.sp.run.state !== 'running' || n > rec.def.kills) continue;
+                    if (n < rec.def.kills) { rec.sp.split(time); continue; }
+                    const res = rec.sp.finish(time);
+                    if (res.pb) { const { seenInPlay, spawnT, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice(0, n) }; rec.sp.save(); }
+                    toast(`${rec.def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
+                }
+                this.render();
+            },
+
+            endLife(t, why) {
+                const life = this.life;
+                if (!life || life.end) return;
+                life.end = [round1(t - life.spawnT), why];
+                for (const rec of this.recs) {
+                    const r = rec.on && rec.sp.run;
+                    if (r && r.state === 'running') { r.time = t - life.spawnT; rec.sp.stop(); }
+                }
+                const { seenInPlay, spawnT, ...saved } = life;
+                appendRun('public', saved);
+                this.render();
+            },
+
+            rec() { return this.recs[Math.min(this.sel, this.recs.length - 1)]; },
+
+            visible() { return this.active && clock.now() - this.lastFrameAt < 2000; },
+
+            render() {
+                const el = document.getElementById('ssoSplits');
+                if (!this.visible()) { if (el) el.style.display = 'none'; return; }
+                const rec = this.rec(), r = rec.sp.run;
+                if (r && r.state === 'running' && this.life && !this.life.end) r.time = clock.now() - this.life.spawnT;
+                renderPanel({
+                    sp: rec.sp,
+                    title: rec.def.name,
+                    timer: true,
+                    hint: `F7 next · F8 ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · F9 hide`,
+                    resetLabel: "Reset this record's splits",
+                    onReset: () => { if (confirm(`Reset PB, best segments and attempts for "${rec.def.name}"?`)) { rec.sp.reset(); this.render(); } },
+                    place: el => {
+                        // Top right, under the FPS / ping box.
+                        // The box = the largest ancestor of #FPS that is still box-sized.
+                        let box = null;
+                        for (let n = document.getElementById('FPS'), k = 0; n && n !== document.body && k < 4; n = n.parentElement, k++) {
+                            const nb = n.getBoundingClientRect();
+                            if (nb.width && nb.width < 400 && nb.height < 300) box = n;
+                        }
+                        const b = box && box.getBoundingClientRect();
+                        el.style.left = 'auto';
+                        el.style.right = b && b.width ? Math.max(8, Math.round(innerWidth - b.right)) + 'px' : '15px';
+                        el.style.top = b && b.height ? Math.round(b.bottom + 8) + 'px' : '150px';
+                    },
+                });
+            },
+        };
+        pub.sel = Math.max(0, RECORDS.findIndex(r => r.id === localStorage.getItem(PREF_RECORD)));
+
+        // Watch the engine worker: our listener gets a copy of each message; the page's
+        // own handler and the messages themselves are untouched.
+        const OrigWorker = window.Worker;
+        if (typeof OrigWorker !== 'function') { warn('noworker', 'no Worker – public records are off'); return pub; }
+        let watching = false;
+        window.Worker = class extends OrigWorker {
+            constructor(url, opts) {
+                super(url, opts);
+                try {
+                    if (/rust\/worker\.js/.test(String(url))) {
+                        watching = true;
+                        this.addEventListener('message', ev => {
+                            const t = clock.now();
+                            const d = ev.data;
+                            if (!Array.isArray(d) || d[0] !== 'frame') return;
+                            try { pub.onFrame(d, t); } catch (e) { warn('frame', 'public records: frame handler failed', e); }
+                        });
+                    }
+                } catch (e) { warn('watch', 'could not watch the engine worker', e); }
+            }
+        };
+        setTimeout(() => { if (!watching) warn('noworker2', 'engine worker not seen – public records are off'); }, 60000);
+
+        // Live timer.
+        setInterval(() => { if (pub.active || document.getElementById('ssoSplits')) pub.render(); }, 100);
+
+        window.addEventListener('keydown', e => {
+            if (!pub.visible() || e.repeat || typing() || !['F7', 'F8', 'F9'].includes(e.key)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === 'F7') {
+                pub.sel = (pub.sel + 1) % pub.recs.length;
+                try { localStorage.setItem(PREF_RECORD, pub.rec().def.id); } catch {}
+                toast(pub.rec().def.name);
+            } else if (e.key === 'F8') {
+                setPref(PREF_BEST_VIEW, !pref(PREF_BEST_VIEW, false));
+                toast(pref(PREF_BEST_VIEW, false) ? 'Splits: best segments' : 'Splits: PB');
+            } else {
+                setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
+            }
+            pub.render();
+        }, true);
+        return pub;
+    }
+
+    // ------------------------------------------------------------ geometry
+
+    // ROUTES zone → the shape crossing() understands.
+    function compileZone(z) {
+        if (z.plane) return { type: 'axis', axis: z.plane[0], at: z.plane[1] };
+        const [x, y, zz] = z.cell;   // touching the block = feet inside it grown by the egg's hitbox
+        return { type: 'box', min: [x - EGG.half, y - EGG.height, zz - EGG.half], max: [x + 1 + EGG.half, y + 1, zz + 1 + EGG.half] };
+    }
+
+    // Finish line, in feet-position space:
+    //  - 'plane': the rim of the launch tube above the jump pad nearest the
+    //    spatula. Crossed when the top of the egg breaks through the rim inside
+    //    the hole. (A pad launch peaks with the feet ~0.26 below the rim on
+    //    Parkour Easy, so the whole egg never clears the tube.)
+    //  - 'box': no tube near the spatula – touching the spatula's block with any
+    //    part of the egg (block grown by the egg's hitbox).
+    function computeFinish(mapText) {
+        let json;
+        try { json = JSON.parse(mapText); } catch { return null; }
+        const data = json.data || {};
+        const keyOf = re => Object.keys(data).find(k => re.test(k));
+        const spKey = keyOf(/^SPECIAL\.spatula/i);
+        const sp = spKey && data[spKey][0];
+        if (!sp) { log('no spatula on this map – timer has no finish'); return null; }
+
+        // "category.name.collider[.softness]" – collider "none" doesn't block players.
+        const solid = new Set();
+        for (const [k, cells] of Object.entries(data)) {
+            const collider = k.split('.')[2];
+            if (!collider || collider === 'none') continue;
+            for (const c of cells) solid.add(`${c.x},${c.y},${c.z}`);
+        }
+        const isSolid = (x, y, z) => solid.has(`${x},${y},${z}`);
+        const enclosed = (x, y, z) => !isSolid(x, y, z) &&
+            [isSolid(x + 1, y, z), isSolid(x - 1, y, z), isSolid(x, y, z + 1), isSolid(x, y, z - 1)].filter(Boolean).length >= 3;
+
+        const pads = Object.keys(data).filter(k => /jump-pad/i.test(k)).flatMap(k => data[k])
+            // Within 6 blocks: Hard's tube (pad 6,6,7) is 5 from its spatula. Nearest
+            // pad that actually forms a tube wins, so Easy/Medium are unaffected.
+            .filter(p => Math.abs(p.x - sp.x) <= 6 && Math.abs(p.z - sp.z) <= 6 && p.y < sp.y && sp.y - p.y <= 16)
+            .sort((a, b) => Math.hypot(a.x - sp.x, a.y - sp.y, a.z - sp.z) - Math.hypot(b.x - sp.x, b.y - sp.y, b.z - sp.z));
+
+        for (const pad of pads) {
+            let top = null;
+            for (let y = pad.y + 1; y <= sp.y + 2; y++) {
+                if (enclosed(pad.x, y, pad.z)) top = y;
+                else if (top !== null) break;   // end of the first enclosed run
+            }
+            if (top !== null) {
+                log(`finish: rim of launch tube at (${pad.x}, ${top + 1}, ${pad.z})`);
+                return { type: 'plane', y: top + 1 - EGG.height, x0: pad.x, x1: pad.x + 1, z0: pad.z, z1: pad.z + 1 };
+            }
+        }
+        log(`finish: spatula block at (${sp.x}, ${sp.y}, ${sp.z})`);
+        return {
+            type: 'box',
+            min: [sp.x - EGG.half, sp.y - EGG.height, sp.z - EGG.half],
+            max: [sp.x + 1 + EGG.half, sp.y + 1, sp.z + 1 + EGG.half],
+        };
+    }
+
+    // Fraction (0..1) along the step a→b at which the zone is crossed, or null.
+    function crossing(f, a, b) {
+        if (f.type === 'axis') {
+            // `axis` passes `at` going positive.
+            if (!(a[f.axis] < f.at && b[f.axis] >= f.at)) return null;
+            return (f.at - a[f.axis]) / (b[f.axis] - a[f.axis]);
+        }
+        if (f.type === 'plane') {
+            if (!(a[1] < f.y && b[1] >= f.y)) return null;
+            const t = (f.y - a[1]) / (b[1] - a[1]);
+            const x = a[0] + t * (b[0] - a[0]), z = a[2] + t * (b[2] - a[2]);
+            return x >= f.x0 && x <= f.x1 && z >= f.z0 && z <= f.z1 ? t : null;
+        }
+        // Segment vs AABB (slab method); only entries from outside count.
+        const inside = p => p.every((v, i) => v >= f.min[i] && v <= f.max[i]);
+        if (inside(a)) return null;
+        let t0 = 0, t1 = 1;
+        for (let i = 0; i < 3; i++) {
+            const d = b[i] - a[i];
+            if (Math.abs(d) < 1e-12) {
+                if (a[i] < f.min[i] || a[i] > f.max[i]) return null;
+                continue;
+            }
+            let ta = (f.min[i] - a[i]) / d, tb = (f.max[i] - a[i]) / d;
+            if (ta > tb) [ta, tb] = [tb, ta];
+            t0 = Math.max(t0, ta);
+            t1 = Math.min(t1, tb);
+            if (t0 > t1) return null;
+        }
+        return t0;
+    }
+
+    // ------------------------------------------------------------------- start
+
+    installSettingsToggle();
+    if (IS_OFFLINE_PAGE) {
+        offlinePage();
+    } else {
+        homePage();
+        const pub = publicRecords();
+        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline };
+    }
+})();
