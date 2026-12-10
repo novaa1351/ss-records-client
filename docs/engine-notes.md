@@ -238,3 +238,28 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
   other 60 Hz frame, i.e. once per 33 ms tick. Resting on a floor = `floor + 0.001`.
   The HUD has no tick counter, so tick-exact timing still needs the engine on the page (or our own
   worker) to count `frame()` steps.
+
+## Confirmed live (probe 0.4.0, engine on the page, 2026-12-10)
+
+- **Engine on the page works:** deleting `HTMLCanvasElement.prototype.transferControlToOffscreen`
+  at document-start makes the engine use `startLocal`; `FinalizationRegistry.register` hands us the
+  `Game`. 60 FPS on the user's machine (same as the worker). `Loader.hide()` fixes the stuck loader.
+- **Tick stepping works:** wrapping `Game.prototype.frame` to call `frame(t, 0, 0)` every 33.333 ms
+  of engine time, then the real `frame(now, w, h)`, runs one tick per step (free fall: −0.29/step for
+  136 steps). One 0 / double pair occurred because our steps landed exactly on the engine's tick
+  boundaries (float ties). **Step at boundary + half a tick** to stay clear of them.
+- **Restart (Reset Run): `command({"t":"removeFromPlay"})` then `command({"t":"respawn"})`**
+  respawns at the start instantly. Still in play, pointer still locked, no pause, no cooldown.
+- **Moving the start (F7): `play_offline(x, y, z, yaw, pitch, class)` again** sets a new start; the
+  next respawn goes there, facing `yaw`. But it re-joins: the page gets `ready`, runs `onReady()` →
+  `openGameMenu()`, which releases the pointer and shows the pause menu (then the 5 s Play cooldown).
+  Plan: after `play_offline`, respawn immediately as above, and drop that re-join's `joined` /
+  `playerAdded` / `ready` events from `Game.events()` (offline only) so the page doesn't pause.
+  **[verify]**
+- **Coordinates:** `play_offline` y is the camera; feet = y − 0.32. x/z: feet = x + 0.5, z + 0.5
+  (no snapping to the cell, but quantised to 1/128). To respawn at a standing feet position `p`,
+  pass `(p.x − 0.5, p.y + 0.32, p.z − 0.5)`. Camera (listener) y = feet + 0.4 in play.
+- **Facing:** `look = [yaw, pitch]`; yaw 0 faces −z, yaw π/2 faces −x, i.e. forward = (−sin yaw, 0, −cos yaw)
+  as before. So the old ROUTES `face` values (Easy π/2, Medium 0, Hard 0) are still right, passed as
+  the start yaw.
+- Esc → the usual 5 s Play cooldown (as in online games).
