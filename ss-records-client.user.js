@@ -1355,7 +1355,7 @@
     const PREF_REC = 'ssrRec';
     const REC_DEFAULTS = { enabled: false, onlyPB: false, log: true, quality: '720p30', target: 'downloads', folderName: '' };
     const QUALITY = {
-        '720p30': { label: '720p · 30 fps (lighter)', width: 1280, height: 720, fps: 30, bitrate: 2500000 },
+        '720p30': { label: '720p · 30 fps', width: 1280, height: 720, fps: 30, bitrate: 2500000 },
         '1080p60': { label: '1080p · 60 fps', width: 1920, height: 1080, fps: 60, bitrate: 6000000 },
     };
     const MIME_TYPES = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -1582,12 +1582,19 @@
         #settings_ssr .ssr-list { display: flex; flex-direction: column; }
         #settings_ssr .settings-binding { display: flex; align-items: center; gap: .5em; }
         #settings_ssr .ssr-note { font-size: .85em; line-height: 1.35; margin: .6em 0 0; }
-        #settings_ssr .ssr-rec-body { display: flex; flex-direction: column; gap: .15em; }
-        #settings_ssr .ssr-rec .ss_checkbox { margin: .15em 0; }
-        #settings_ssr .ssr-rec-row { display: flex; align-items: center; gap: .6em; flex-wrap: wrap; margin: .25em 0; }
-        #settings_ssr .ssr-rec-row .label { margin: 0; }
-        #settings_ssr .ssr-rec-row .ss_select { margin: 0; }
-        #settings_ssr .ssr-rec-row .ss_button { margin: 0; }
+        #settings_ssr .ssr-rec { min-width: 0; }
+        #settings_ssr .ssr-rec-body { display: flex; flex-direction: column; min-width: 0; }
+        /* The game's checkbox is 1.9em tall: give each its own line with room between. */
+        #settings_ssr .ssr-rec .ss_checkbox { min-height: 1.9em; margin: 0 0 .55em; padding-top: .3em; line-height: 1.25; }
+        /* Label | dropdown, never wider than the column. */
+        #settings_ssr .ssr-rec-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .55em .8em; margin: .35em 0 .8em; }
+        #settings_ssr .ssr-rec-grid .label { margin: 0; white-space: nowrap; }
+        #settings_ssr .ssr-rec-grid .ss_select { width: 100%; max-width: 100%; min-width: 0; margin: 0; box-sizing: border-box; font-size: .9em; }
+        #settings_ssr .ssr-rec-folder { grid-column: 2; display: flex; align-items: center; gap: .5em; min-width: 0; }
+        #settings_ssr .ssr-rec-folder .ssr-note { margin: 0; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #settings_ssr .ssr-rec-arm { display: flex; align-items: center; gap: .6em; flex-wrap: wrap; }
+        #settings_ssr .ssr-rec-arm .ssr-note { margin: 0; }
+        #settings_ssr .ssr-rec .ss_button { margin: 0; flex: none; }
         #ssr_button svg { height: 2.1em; width: auto; color: #fff; }
     `;
     const STOPWATCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -1698,23 +1705,25 @@
             const folderOk = recorder.folderSupported();
             body.innerHTML =
                 box('enabled', 'Auto-record tracked runs') +
-                box('onlyPB', 'Only save PBs (otherwise every completion)') +
-                box('log', 'Save the run log (.json) with each clip') +
-                `<label class="ssr-rec-row"><span class="label">Quality</span><select class="ss_select" data-k="quality">` +
-                Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select></label>' +
-                `<label class="ssr-rec-row"><span class="label">Save to</span><select class="ss_select" data-k="target">` +
-                `<option value="downloads"${d.target !== 'folder' ? ' selected' : ''}>Downloads folder</option>` +
-                `<option value="folder"${d.target === 'folder' ? ' selected' : ''}${folderOk ? '' : ' disabled'}>A folder I choose${folderOk ? '' : ' (not supported here)'}</option></select></label>` +
-                (d.target === 'folder' ? `<div class="ssr-rec-row"><span class="ssr-note text_blue8">${esc(d.folderName || 'No folder chosen')}</span><button type="button" class="ss_button btn_sm btn_blue bevel_blue" data-act="folder">Choose…</button></div>` : '') +
-                `<div class="ssr-rec-row"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
-                '<p class="ssr-note text_blue8">Recording uses CPU: if the game slows down, pick the lighter quality. Recording idea: Sharkbucks\' Clip Recorder.</p>';
+                box('onlyPB', 'Only save PBs') +
+                box('log', 'Save run log (.json)') +
+                '<div class="ssr-rec-grid">' +
+                `<span class="label">Quality</span><select class="ss_select" data-k="quality">` +
+                Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select>' +
+                `<span class="label">Save to</span><select class="ss_select" data-k="target">` +
+                `<option value="downloads"${d.target !== 'folder' ? ' selected' : ''}>Downloads</option>` +
+                `<option value="folder"${d.target === 'folder' ? ' selected' : ''}${folderOk ? '' : ' disabled'}>${folderOk ? 'A folder…' : 'A folder (not supported)'}</option></select>` +
+                (d.target === 'folder' ? `<div class="ssr-rec-folder"><span class="ssr-note text_blue8" title="${esc(d.folderName || '')}">${esc(d.folderName || 'No folder chosen')}</span><button type="button" class="ss_button btn_sm btn_blue bevel_blue" data-act="folder">Choose…</button></div>` : '') +
+                '</div>' +
+                `<div class="ssr-rec-arm"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
+                '<p class="ssr-note text_blue8">Uses CPU: if the game slows down, use 720p. Idea: Sharkbucks\' Clip Recorder.</p>';
             renderRecStatus();
         }
         function renderRecStatus() {
             const el = document.querySelector('#settings_ssr .ssr-rec-status');
             if (!el) return;
-            const text = recorder.armed() ? (recorder.clips.size ? '● Recording' : 'Armed: sharing this tab')
-                : `Not armed: press ${bindLabel('arm')} or this button once each time you open the game`;
+            const text = recorder.armed() ? (recorder.clips.size ? '● Recording' : 'Armed · sharing this tab')
+                : `Not armed · ${bindLabel('arm')} once per session`;
             if (el.textContent !== text) el.textContent = text;
         }
         async function pickFolder() {
