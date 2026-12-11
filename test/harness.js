@@ -41,7 +41,7 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
     elements.shellStreakContainer = mkEl('shellStreakContainer');
     const listeners = {};
     const document = {
-        getElementById: id => elements[id] || null, createElement: () => mkEl(''),
+        getElementById: id => elements[id] || null, createElement: () => mkEl(''), querySelector: () => null, querySelectorAll: () => [],
         addEventListener: (t, f) => (listeners['doc:' + t] ??= []).push(f),
         head: mkEl('head'), documentElement: mkEl('html'), body: mkEl('body'), pointerLockElement: null, activeElement: null,
     };

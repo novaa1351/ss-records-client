@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "updated": "2026-12-11",
+  "source": "Shell Shockers Wiki records department",
+  "records": [
+    {
+      "id": "ks5",
+      "category": "Fastest Killstreak Records",
+      "name": "Fastest 5 Killstreak",
+      "type": "killstreak",
+      "kills": 5,
+      "holder": "aim.b",
+      "time": 7016,
+      "version": "1.0.29"
+    },
+    {
+      "id": "ks10",
+      "category": "Fastest Killstreak Records",
+      "name": "Fastest 10 Killstreak",
+      "type": "killstreak",
+      "kills": 10,
+      "holder": "<@1122726845171896360>",
+      "time": 31880,
+      "version": "0.45.9"
+    },
+    {
+      "id": "ks20",
+      "category": "Fastest Killstreak Records",
+      "name": "Fastest 20 Killstreak",
+      "type": "killstreak",
+      "kills": 20,
+      "holder": "Nova",
+      "time": 73160,
+      "version": "0.43.4"
+    },
+    {
+      "id": "ks50",
+      "category": "Fastest Killstreak Records",
+      "name": "Fastest 50 Killstreak",
+      "type": "killstreak",
+      "kills": 50,
+      "holder": "ZRAEL",
+      "time": 350010,
+      "version": "1.0.28"
+    },
+    {
+      "id": "ks100",
+      "category": "Fastest Killstreak Records",
+      "name": "Fastest 100 Killstreak",
+      "type": "killstreak",
+      "kills": 100,
+      "holder": "<@1088477952108396725>",
+      "time": 1073000,
+      "version": "0.45.15"
+    }
+  ]
+}

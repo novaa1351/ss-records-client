@@ -311,3 +311,13 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
 - Buttons: Cancel → `applyOriginalSettings()` (restores the deep clone); Confirm →
   `extern.applyUiSettings(settingsUi, originalSettings)`; Reset to Defaults → `extern.resetSettings()`,
   which clears the stored settings at once.
+
+## Profile screen (for the World Records tab, v3.2.0)
+
+- `profile-screen` component: `.profile-content-wrap` (id `mainLayout`, not unique enough to rely on) >
+  `section.profile-page-content` > [ `section.display-grid.grid-column-2-eq` (name, player id, account
+  button), `section.profile-stat-wrap` (`stats-content`: "Stats", lifetime / monthly) ]. Opened with
+  `vueApp.switchToProfileUi()`. Our tab bar goes before `.profile-stat-wrap`, our `#ssr_wr` after it,
+  and `.profile-page-content.ssr-wr-open` hides the stats.
+- The game's checkbox: `<label class="ss_checkbox label">text<input type="checkbox"><span class="checkmark"></span></label>`.
+- records.json is fetched from raw.githubusercontent.com (CORS `*`; shellshock.io sends no CSP).

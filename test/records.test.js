@@ -3,7 +3,7 @@
 const { load, assert, close, done } = require('./harness');
 
 // A home-page script with the engine worker created (as shellshock.js does).
-function lobby(store = {}) {
+function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
     const env = load({ search: '', store });
     const W = env.win.Worker;
     const w = new W('https://shellshock.io/rust/worker.js?315bed863', { type: 'module' });
@@ -133,6 +133,56 @@ function lobby(store = {}) {
         L.pub.render();
         assert(L.env.elements.ssoSplits.style.display === 'none', 'panel hides when no game frames arrive (left the match)');
         assert(L.env.warnings.length === 0, `no warnings (${L.env.warnings.join(' | ')})`);
+    }
+
+    // ---------------- Tracking: the panel shows only tracked records; none = no panel
+    {
+        const L = lobby({});
+        assert(L.pub.recs.map(r => r.def.id).join() === 'ks5,ks10,ks20,ks50,ks100', 'the five built-in records are measured');
+        L.spawn(1000);
+        for (let k = 1; k <= 5; k++) L.kill(1000 + 300 * k, k);
+        L.pub.render();
+        assert(!L.env.elements.ssoSplits || L.env.elements.ssoSplits.style.display === 'none', 'nothing tracked: no panel');
+        assert(L.saved('ks5').pb[0] === 1500 && L.saved('ks5').attempts === 1, 'untracked records still get PBs (5 Killstreak 1.500)');
+        L.env.win.__ssr.setTracked('ks5', true);
+        L.env.win.__ssr.setTracked('ks50', true);
+        L.pub.render();
+        let rs = L.env.rows();
+        assert(rs.map(r => r.name).join() === '5 Killstreak,50 Killstreak', `tracked 5 and 50 only, in list order (${rs.map(r => r.name)})`);
+        assert(JSON.parse(L.store.ssrTracked).join() === 'ks5,ks50', 'tracking is saved');
+        L.env.win.__ssr.setTracked('ks5', false);
+        L.pub.render();
+        assert(L.env.rows().map(r => r.name).join() === '50 Killstreak', 'unticking removes the row');
+    }
+
+    // ---------------- records.json: new list mid-game, bad entries, 'highest', old PBs kept
+    {
+        const L = lobby({
+            ssrTracked: JSON.stringify(['ks10', 'hs']),
+            'ssrRecord:ks10': JSON.stringify({ names: ['Fastest 10 killstreak'], attempts: 4, completed: 1, pb: [9000], best: [9000] }),
+        });
+        const { records, normalizeRecords, pbFor, fmtLong } = L.env.win.__ssr;
+        assert(close(L.saved('ks10').pb[0], 9000) && L.rec('ks10').sp.store.attempts === 4, "3.1's PB survives the record's new name");
+        const bad = normalizeRecords({ records: [{ id: 'x' }, { id: 'ok', type: 'killstreak', kills: 3 }, { id: 'ok', type: 'killstreak', kills: 4 }, { id: '<b>', type: 'killstreak', kills: 2 }, { id: 'big', type: 'killstreak', kills: 5000 }] });
+        assert(bad.length === 1 && bad[0].id === 'ok' && bad[0].label === '3 Killstreak' && bad[0].holder === '-', 'bad / duplicate entries are skipped, defaults filled in');
+        assert(normalizeRecords({}) === null && normalizeRecords(null) === null, 'an unreadable records.json is ignored');
+        L.spawn(1000);
+        L.kill(1500, 1);
+        const json = { format: 1, updated: '2027-01-01', records: [
+            { id: 'ks10', category: 'Fastest Killstreak Records', name: 'Fastest 10 Killstreak', type: 'killstreak', kills: 10, holder: 'Someone', time: 20000, version: '1.1.0' },
+            { id: 'hs', category: 'Highest Records', name: 'Highest Killstreak', type: 'highest', holder: 'Big', streak: 300, version: '1.0.0' },
+        ] };
+        assert(records.use(json, true) && JSON.parse(L.store.ssrWR).updated === '2027-01-01', 'a new records.json is used and cached');
+        assert(L.pub.recs.map(r => r.def.id).join() === 'ks10,hs' && L.rec('ks10').sp.run.state === 'running', 'the running life carries on with the new list');
+        L.spawn(3000);
+        for (let k = 1; k <= 7; k++) L.kill(3000 + 100 * k, k);
+        L.pub.render();
+        const rs = L.env.rows();
+        assert(rs[1].name === 'Highest Killstreak' && rs[1].time === '7' && rs[1].tcls === 'gold', `'highest' row counts this life's kills (${JSON.stringify(rs[1])})`);
+        L.die(5000);
+        assert(pbFor(records.defs[1]) === 7 && pbFor(records.defs[0]) === 9000, 'PBs for the World Records tab: best streak 7, Fastest 10 9.000');
+        assert(fmtLong(7016) === '7s 16ms' && fmtLong(73160) === '1m 13s 160ms' && fmtLong(1073000) === '17m 53s' && fmtLong(350010) === '5m 50s 10ms' && fmtLong(null) === '-',
+            'times in the records style (7s 16ms, 1m 13s 160ms, 17m 53s)');
     }
 
     done();

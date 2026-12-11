@@ -3,7 +3,8 @@
 A Tampermonkey userscript for attempting Shell Shockers world records. It's made for the Shell Shockers wiki's records department.
 
 - **Offline parkour:** play private games **entirely in your browser**, with no game server, so there's no lag or rubber-banding. It adds a tick-accurate run timer and LiveSplit-style splits.
-- **Public-game records:** a splits panel for **Fastest 10 killstreak** and **Fastest 20 killstreak**. It only reads your own spawns, kills and deaths, and changes nothing about the game.
+- **World Records:** a tab in your Profile listing the current world records (holder, time, version) next to your own PB.
+- **Public-game records:** a splits panel for the records you choose to track (Fastest 5 / 10 / 20 / 50 / 100 killstreak). It only reads your own spawns, kills and deaths, and changes nothing about the game.
 
 Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. Your PBs, best segments, attempt counts and settings carry over.
 
@@ -47,12 +48,13 @@ All of these can be rebound in **Settings → the stopwatch tab** (see [Keybinds
 
 ## Public-game records
 
-In public games, a records panel appears at the top right, under the FPS/ping box. It has one row per record (**10 Killstreak**, **20 Killstreak**) and a big timer for your current life. While running, the timers count up in whole game ticks (33 ms), like the offline timer; the times saved are exact to the millisecond.
+In public games, a records panel appears at the top right, under the FPS/ping box. It has one row per **tracked** record (tick **Track** in Profile → World Records), such as **10 Killstreak** and **20 Killstreak**, and a big timer for your current life. If you track nothing, there's no panel. While running, the timers count up in whole game ticks (33 ms), like the offline timer; the times saved are exact to the millisecond.
 
 - **Each life is an attempt.** The clock starts when the server says you spawned. All rows run together, and each row's time stops on that record's kill: your 10th kill stops Fastest 10, while Fastest 20 and the life timer keep going.
 - While a row is running, the middle column shows how far you are from your PB (green: still under it). A finished row shows your time vs your PB, in gold if it's a new PB. Between lives, each row shows your PB.
 - **Dying ends the attempt**, and so does pausing (leaving play). A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
 - Every game mode counts for now. Per-mode records are planned.
+- Your PB is recorded for every record, tracked or not, so it's there when you start tracking one.
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
 | Control (default) | Action |
@@ -63,11 +65,35 @@ Hover a row to see its PB and how many lives finished it. The "reset" link (whil
 
 **Is it safe to use in real matches?** In public games the script only *watches* the messages the game already sends to your browser, and only uses your own spawn, kill and death events. It doesn't change, delay or send anything, and it doesn't show anything the game doesn't already show you.
 
+## World Records
+
+**Profile** opens on your usual **Statistics**; next to it is a **World Records** tab. Each record shows:
+
+- **Holder**, **Time** (or **Streak** for "highest" records) and the game **Version** it was set in
+- **Your PB** for that record (in gold if it beats the world record)
+- **Track**: show this record on your split timer in public games
+
+The list comes from [records.json](records.json) in this repo, so it stays up to date without a script update. The script downloads it each time the game loads (and keeps the last copy for when GitHub can't be reached).
+
+### Updating a record (records department)
+
+Edit `records.json` on GitHub and commit. Each record looks like:
+
+```json
+{ "id": "ks10", "category": "Fastest Killstreak Records", "name": "Fastest 10 Killstreak",
+  "type": "killstreak", "kills": 10, "holder": "Nova", "time": 31880, "version": "0.45.9" }
+```
+
+- `time` is in milliseconds (31s 880ms = `31880`; 1m 13s 160ms = `73160`).
+- `type` is `killstreak` (fastest N kills in one life, needs `kills` and `time`) or `highest` (most kills in one life, needs `streak`).
+- Keep each `id` the same when a record is broken: players' PBs and Track ticks are stored under it.
+- Update `updated` at the top, too. Players see it under the list.
+
 ## Keybinds
 
 **Settings → the stopwatch tab** (next to keyboard, controller and display) lists this client's keybinds: Reset Run, Real Start, Practice Spawn, PB / Best Segments and Show / Hide Splits.
 
-- Click a bind, then press a key or click a mouse button. **Esc** cancels; **✕** unbinds.
+- Click a bind, then press a key or click a mouse button. **Esc** cancels.
 - **Confirm** saves, **Cancel** throws your changes away, and **Reset to Defaults** puts them back to Backspace and F6–F9, as it does for the game's settings.
 - A key can do only one thing. Binding a key here takes it away from the game's keybindings, and binding it in the game's tab takes it from here.
 - Reset Run, Real Start and Practice Spawn work while you're playing an offline game. PB / Best Segments and Show / Hide Splits also work in the menus when they're on an F-key.
@@ -77,7 +103,8 @@ Hover a row to see its PB and how many lives finished it. The "reset" link (whil
 Everything is stored in your browser's localStorage for shellshock.io:
 
 - `ssoSplits:<map>`: parkour PB, best segments and attempts per map, plus the PB run's event log
-- `ssrRecord:ks10` / `ssrRecord:ks20`: PB and attempts for the public records, plus the PB life's kill log
+- `ssrRecord:<id>`: PB and attempts for each public record, plus the PB life's kill log
+- `ssrTracked`: which records you track; `ssrWR`: the last records.json downloaded
 - `ssrKeys`: your keybinds
 - `ssrRuns:<map>` / `ssrRuns:public`: logs of the last 100 runs or lives (version, map, mode, start, each split or kill with its tick or time, ping). These are for a future verification tool.
 

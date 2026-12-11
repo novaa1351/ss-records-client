@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records Client
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      3.1.0
+// @version      3.2.0
 // @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
 // @match        https://shellshock.io/*
 // @match        https://shellgame.me/*
@@ -39,9 +39,10 @@
  *    changed, delayed or sent) and only uses our own spawn / kill / death events. No
  *    positions, nothing the player doesn't already see. Safe for real matches.
  *  - Each life is an attempt: the clock starts at the server's "you spawned" event. Each
- *    record is one row whose time stops at the life's Nth kill (10, 20); the life timer
+ *    tracked record is one row whose time stops at the life's Nth kill; the life timer
  *    runs until the life ends. A death (or leaving play) ends the life; kills that land
- *    after our death don't count. Records are data (RECORDS below).
+ *    after our death don't count. The records come from records.json (see below) and
+ *    are tracked from Profile → World Records.
  *  - Times are taken when the page receives the event. Spawn and kills come down the
  *    same path, so steady network delay cancels; jitter of roughly ±20–50 ms remains.
  *    Ping is saved with each life.
@@ -59,7 +60,7 @@
 (() => {
     'use strict';
 
-    const VERSION = '3.1.0';
+    const VERSION = '3.2.0';
     const TAG = '[SS Records]';
     const log = (...a) => console.log(TAG, ...a);
     const warned = new Set();
@@ -140,13 +141,72 @@
         },
     };
 
-    // Public-lobby records, one panel row each (`label`). `kills`: the life's Nth kill sets
-    // the time.
-    // `modes`: null = every game mode, or a list of gameType numbers (hud.game.gameType).
-    const RECORDS = [
-        { id: 'ks10', name: 'Fastest 10 killstreak', label: '10 Killstreak', type: 'killstreak', kills: 10, modes: null },
-        { id: 'ks20', name: 'Fastest 20 killstreak', label: '20 Killstreak', type: 'killstreak', kills: 20, modes: null },
-    ];
+    // World records (Profile → World Records), which are also the records the public panel
+    // can track. The list is records.json in this repo, fetched at startup and cached, so a
+    // new record only needs that file edited; BUILTIN_RECORDS is the fallback copy.
+    //   type 'killstreak': the fastest `kills`-kill streak in one life (`time`, ms)
+    //   type 'highest':    the most kills in one life (`streak`)
+    //   `modes`: absent = every game mode, or a list of gameType numbers (hud.game.gameType)
+    const RECORDS_URL = 'https://raw.githubusercontent.com/novaa1351/ss-records-client/main/records.json';
+    const PREF_WR = 'ssrWR';                // cached records.json
+    const PREF_TRACKED = 'ssrTracked';      // ids of the records shown on the public panel
+    const BUILTIN_RECORDS = {
+        "format": 1,
+        "updated": "2026-12-11",
+        "source": "Shell Shockers Wiki records department",
+        "records": [
+            {
+                "id": "ks5",
+                "category": "Fastest Killstreak Records",
+                "name": "Fastest 5 Killstreak",
+                "type": "killstreak",
+                "kills": 5,
+                "holder": "aim.b",
+                "time": 7016,
+                "version": "1.0.29"
+            },
+            {
+                "id": "ks10",
+                "category": "Fastest Killstreak Records",
+                "name": "Fastest 10 Killstreak",
+                "type": "killstreak",
+                "kills": 10,
+                "holder": "<@1122726845171896360>",
+                "time": 31880,
+                "version": "0.45.9"
+            },
+            {
+                "id": "ks20",
+                "category": "Fastest Killstreak Records",
+                "name": "Fastest 20 Killstreak",
+                "type": "killstreak",
+                "kills": 20,
+                "holder": "Nova",
+                "time": 73160,
+                "version": "0.43.4"
+            },
+            {
+                "id": "ks50",
+                "category": "Fastest Killstreak Records",
+                "name": "Fastest 50 Killstreak",
+                "type": "killstreak",
+                "kills": 50,
+                "holder": "ZRAEL",
+                "time": 350010,
+                "version": "1.0.28"
+            },
+            {
+                "id": "ks100",
+                "category": "Fastest Killstreak Records",
+                "name": "Fastest 100 Killstreak",
+                "type": "killstreak",
+                "kills": 100,
+                "holder": "<@1088477952108396725>",
+                "time": 1073000,
+                "version": "0.45.15"
+            }
+        ]
+    };
 
     // Where a public-lobby timestamp comes from. Swappable: one entry per source.
     const CLOCKS = {
@@ -212,6 +272,78 @@
     const saveJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { warn('save:' + k, `could not save ${k}`, e); } };
     const round1 = x => Math.round(x * 10) / 10;
 
+    // ----------------------------------------------------------------- records
+
+    // records.json → a checked list of record definitions (bad entries are skipped).
+    function normalizeRecords(json) {
+        if (!json || typeof json !== 'object' || !Array.isArray(json.records)) return null;
+        const str = (v, n) => typeof v === 'string' ? v.trim().slice(0, n) : '';
+        const num = v => typeof v === 'number' && isFinite(v) && v >= 0 ? v : null;
+        const out = [], seen = new Set();
+        for (const r of json.records) {
+            if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !/^[\w-]{1,40}$/.test(r.id) || seen.has(r.id)) continue;
+            const type = r.type === 'killstreak' || r.type === 'highest' ? r.type : null;
+            const kills = Number(r.kills);
+            if (!type || (type === 'killstreak' && !(Number.isInteger(kills) && kills >= 1 && kills <= 1000))) continue;
+            seen.add(r.id);
+            const name = str(r.name, 80) || r.id;
+            out.push({
+                id: r.id, type, name,
+                kills: type === 'killstreak' ? kills : null,
+                label: str(r.label, 30) || (type === 'killstreak' ? `${kills} Killstreak` : name),
+                category: str(r.category, 80) || 'Records',
+                holder: str(r.holder, 80) || '-',
+                time: type === 'killstreak' ? num(r.time) : null,
+                streak: type === 'highest' ? num(r.streak) : null,
+                version: str(r.version, 24) || '-',
+                modes: Array.isArray(r.modes) ? r.modes.filter(Number.isInteger) : null,
+            });
+        }
+        return out.length ? out : null;
+    }
+
+    const records = {
+        defs: null, updated: '', source: '',
+        listeners: [],
+        use(json, save) {
+            const defs = normalizeRecords(json);
+            if (!defs) return false;
+            this.defs = defs;
+            this.updated = typeof json.updated === 'string' ? json.updated.slice(0, 24) : '';
+            this.source = typeof json.source === 'string' ? json.source.slice(0, 80) : '';
+            if (save) saveJSON(PREF_WR, json);
+            for (const f of this.listeners) { try { f(); } catch (e) { warn('records-listener', e); } }
+            return true;
+        },
+        fetch() {
+            if (typeof fetch !== 'function') return;
+            fetch(RECORDS_URL, { cache: 'no-cache' })
+                .then(r => (r.ok ? r.json() : null))
+                .then(json => { if (json && !this.use(json, true)) warn('records-bad', 'records.json not understood – keeping the saved list'); })
+                .catch(() => {});   // offline: the cached or built-in list stays
+        },
+    };
+    if (!records.use(loadJSON(PREF_WR, null), false)) records.use(BUILTIN_RECORDS, false);
+
+    // Which records the public panel shows (Profile → World Records → Track).
+    let trackedCache = null;
+    const trackedIds = () => trackedCache ??= (a => (Array.isArray(a) ? a.filter(x => typeof x === 'string') : []))(loadJSON(PREF_TRACKED, []));
+    function setTracked(id, on) {
+        const now = trackedIds().filter(x => x !== id);
+        if (on) now.push(id);
+        trackedCache = now;
+        saveJSON(PREF_TRACKED, now);
+    }
+    window.addEventListener('storage', e => { if (e.key === PREF_TRACKED) trackedCache = null; });
+
+    // Your PB for a record (ms, or the streak for 'highest'), from what's saved.
+    function pbFor(def) {
+        const st = loadJSON(REC_PREFIX + def.id, null);
+        if (!st) return null;
+        if (def.type === 'highest') return typeof st.best === 'number' ? st.best : null;
+        return Array.isArray(st.pb) && typeof st.pb[0] === 'number' ? st.pb[0] : null;
+    }
+
     const whenReady = (test, cb, every = 100) => {
         const t = setInterval(() => { let ok = false; try { ok = test(); } catch {} if (ok) { clearInterval(t); cb(); } }, every);
     };
@@ -251,6 +383,18 @@
         return m ? `${m}:${String(s).padStart(2, '0')}.${milli}` : `${s}.${milli}`;
     }
     const fmtDelta = ms => (ms < 0 ? '−' : '+') + fmtSplit(Math.abs(ms));
+    // The records department's style: "7s 16ms", "1m 13s 160ms", "17m 53s".
+    function fmtLong(ms) {
+        if (typeof ms !== 'number' || !isFinite(ms)) return '-';
+        const t = Math.round(ms);
+        const h = Math.floor(t / 3600000), m = Math.floor(t / 60000) % 60, sec = Math.floor(t / 1000) % 60, x = t % 1000;
+        const parts = [];
+        if (h) parts.push(h + 'h');
+        if (h || m) parts.push(m + 'm');
+        parts.push(sec + 's');
+        if (x) parts.push(x + 'ms');
+        return parts.join(' ');
+    }
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
     // Keeps the last RUNS_MAX run logs under one key.
@@ -322,19 +466,24 @@
 
     // A changed set of segment names starts a fresh record rather than comparing
     // against the wrong splits.
-    function loadStore(key, names) {
+    // `loose`: only the number of segments has to match (a record keeps its PB when its
+    // name is reworded).
+    function loadStore(key, names, loose = false) {
         const st = loadJSON(key, null);
-        if (st && JSON.stringify(st.names) === JSON.stringify(names)) return st;
+        if (st && Array.isArray(st.names) && (loose ? st.names.length === names.length : JSON.stringify(st.names) === JSON.stringify(names))) {
+            st.names = names;
+            return st;
+        }
         return emptyStore(names);
     }
 
     // PB, best segments and attempts for one set of splits, plus the run in progress.
     // Split times are ms from the run's start; null = skipped.
     class SplitSet {
-        constructor(key, names) {
+        constructor(key, names, loose = false) {
             this.key = key;
             this.names = names;
-            this.store = loadStore(key, names);
+            this.store = loadStore(key, names, loose);
             this.run = null;
         }
         save() { saveJSON(this.key, this.store); }
@@ -540,8 +689,6 @@
         #popupInnards.ssr-open > :not(#settings_ssr) { display: none !important; }
         #settings_ssr .ssr-list { display: flex; flex-direction: column; }
         #settings_ssr .settings-binding { display: flex; align-items: center; gap: .5em; }
-        #settings_ssr .ssr-clear { cursor: pointer; opacity: .55; font-weight: 800; padding: 0 .3em; }
-        #settings_ssr .ssr-clear:hover { opacity: 1; }
         #settings_ssr .ssr-help { font-size: .9em; line-height: 1.4; }
         #settings_ssr .ssr-help p { margin: 0 0 .7em; }
         #ssr_button svg { height: 2.1em; width: auto; color: #fff; }
@@ -606,12 +753,7 @@
                 const label = document.createElement('div');
                 label.className = 'label';
                 label.textContent = a.label;
-                const clear = document.createElement('span');
-                clear.className = 'ssr-clear';
-                clear.title = 'Unbind';
-                clear.textContent = '✕';
-                clear.addEventListener('click', () => { assignBind(bindTab.draft, gameList(), a.id, null); sound('ui_onchange'); renderRows(); });
-                row.append(input, label, clear);
+                row.append(input, label);
                 list.appendChild(row);
 
                 // Like the game's binder: click to start, then a key (on release) or a mouse
@@ -711,6 +853,130 @@
             // The game's binder took a key one of ours had: ours lets go of it.
             if (bindTab.capturing === null && dropGameConflicts(bindTab.draft, gameList())) renderRows();
         }, 200);
+    }
+
+    // --------------------------------------------- profile: world records tab
+
+    // Profile gets two tabs over its content: Statistics (the game's own stats, shown
+    // first) and World Records: every record from records.json as a card with holder,
+    // time (or streak), game version, your PB, and a Track box for the public panel.
+    const WR_CSS = `
+        .ssr-proftabs { display: flex; gap: .6em; padding: 1em 1.5em 0; }
+        .ssr-proftabs .ss_button { margin: 0; min-width: 10em; }
+        .profile-page-content.ssr-wr-open .profile-stat-wrap { display: none !important; }
+        .profile-page-content:not(.ssr-wr-open) #ssr_wr { display: none !important; }
+        #ssr_wr { padding: 1em 1.5em 1.5em; }
+        #ssr_wr .ssr-wr-cat + .ssr-wr-cat { margin-top: 1.4em; }
+        #ssr_wr .ssr-wr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16em, 1fr)); gap: .8em; margin-top: .6em; }
+        #ssr_wr .ssr-wr-card { padding: .8em 1em .9em; }
+        #ssr_wr .ssr-wr-head { display: flex; justify-content: space-between; align-items: center; gap: .6em; margin-bottom: .55em; }
+        #ssr_wr .ssr-wr-name { font-weight: 800; font-size: 1.05em; line-height: 1.2; }
+        #ssr_wr .ssr-wr-head .ss_checkbox { flex: none; margin: 0; }
+        #ssr_wr dl { display: grid; grid-template-columns: auto 1fr; gap: .25em .8em; margin: 0; }
+        #ssr_wr dt { opacity: .8; }
+        #ssr_wr dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
+        #ssr_wr .ssr-wr-pb { border-top: 1px solid rgba(255, 255, 255, .25); padding-top: .35em; margin-top: .15em; }
+        #ssr_wr .ssr-wr-beat { color: #ffd34d; }
+        #ssr_wr .ssr-wr-foot { margin-top: 1.2em; font-size: .85em; opacity: .75; }
+    `;
+
+    function installRecordsTab() {
+        const ui = { tab: 'stats', wasShown: false, renderedAt: 0 };
+        const shown = el => !!el && el.getClientRects().length > 0;
+        const sound = n => { try { BAWK.play(n); } catch {} };
+        const page = () => {
+            const wrap = document.querySelector('.profile-content-wrap');
+            return shown(wrap) ? wrap.querySelector('.profile-page-content') : null;
+        };
+
+        function select(tab) {
+            ui.tab = tab;
+            const pg = page() || document.querySelector('.profile-page-content');
+            if (!pg) return;
+            pg.classList.toggle('ssr-wr-open', tab === 'wr');
+            for (const b of pg.querySelectorAll('.ssr-proftabs button')) {
+                const on = b.dataset.tab === tab;
+                b.className = `ss_button btn_md font-800 ${on ? 'btn_yolk bevel_yolk' : 'btn_blue bevel_blue'}`;
+            }
+            if (tab === 'wr') render();
+        }
+
+        function render() {
+            const sec = document.getElementById('ssr_wr');
+            if (!sec) return;
+            ui.renderedAt = Date.now();
+            const tracked = trackedIds();
+            const cats = new Map();
+            for (const def of records.defs) {
+                if (!cats.has(def.category)) cats.set(def.category, []);
+                cats.get(def.category).push(def);
+            }
+            let html = '';
+            for (const [cat, defs] of cats) {
+                html += `<section class="ssr-wr-cat"><h3 class="text-shadow-black-40 text_white nospace">${esc(cat)}</h3><div class="ssr-wr-grid">`;
+                for (const def of defs) {
+                    const highest = def.type === 'highest';
+                    const wr = highest ? def.streak : def.time;
+                    const pb = pbFor(def);
+                    const beat = pb !== null && wr !== null && (highest ? pb > wr : pb < wr);
+                    const show = v => v === null ? '-' : highest ? String(v) : fmtLong(v);
+                    html +=
+                        `<div class="ssr-wr-card bg_blue3 roundme_lg text_white">` +
+                        `<div class="ssr-wr-head"><span class="ssr-wr-name">${esc(def.name)}</span>` +
+                        `<label class="ss_checkbox label">Track<input type="checkbox" data-id="${esc(def.id)}"${tracked.includes(def.id) ? ' checked' : ''}><span class="checkmark"></span></label></div>` +
+                        `<dl><dt>Holder</dt><dd>${esc(def.holder)}</dd>` +
+                        `<dt>${highest ? 'Streak' : 'Time'}</dt><dd>${esc(show(wr))}</dd>` +
+                        `<dt>Version</dt><dd>${esc(def.version)}</dd>` +
+                        `<dt class="ssr-wr-pb">Your PB</dt><dd class="ssr-wr-pb${beat ? ' ssr-wr-beat' : ''}"${beat ? ' title="Better than the world record!"' : ''}>${esc(show(pb))}</dd></dl></div>`;
+                }
+                html += '</div></section>';
+            }
+            const info = [records.source, records.updated && `updated ${records.updated}`].filter(Boolean).join(' · ');
+            html += `<p class="ssr-wr-foot text_white">${esc(info)}${info ? ' · ' : ''}Tracked records show on your split timer in public games.</p>`;
+            sec.innerHTML = html;
+        }
+
+        function inject(pg) {
+            addStyle('ssrWrStyle', WR_CSS);
+            const stats = pg.querySelector('.profile-stat-wrap');
+            if (!stats) { warn('wr', 'profile layout not recognised – World Records tab not added'); return false; }
+            if (!pg.querySelector('.ssr-proftabs')) {
+                const bar = document.createElement('div');
+                bar.className = 'ssr-proftabs';
+                for (const [tab, label] of [['stats', 'Statistics'], ['wr', 'World Records']]) {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.dataset.tab = tab;
+                    b.textContent = label;
+                    b.addEventListener('click', () => { if (ui.tab !== tab) { sound('ui_toggletab'); select(tab); } });
+                    bar.appendChild(b);
+                }
+                stats.parentElement.insertBefore(bar, stats);
+            }
+            if (!document.getElementById('ssr_wr')) {
+                const sec = document.createElement('section');
+                sec.id = 'ssr_wr';
+                sec.addEventListener('change', e => {
+                    const id = e.target && e.target.dataset && e.target.dataset.id;
+                    if (!id) return;
+                    setTracked(id, e.target.checked);
+                    sound('ui_onchange');
+                });
+                stats.parentElement.insertBefore(sec, stats.nextSibling);
+            }
+            return true;
+        }
+
+        records.listeners.push(() => { if (ui.tab === 'wr') render(); });
+        setInterval(() => {
+            const pg = page();
+            if (!pg) { ui.wasShown = false; return; }
+            const fresh = !pg.querySelector('.ssr-proftabs') || !document.getElementById('ssr_wr');
+            if (fresh && !inject(pg)) return;
+            // The profile always opens on Statistics.
+            if (!ui.wasShown || fresh) { ui.wasShown = true; select('stats'); }
+            else if (ui.tab === 'wr' && Date.now() - ui.renderedAt > 2000) render();   // PBs may have changed
+        }, 250);
     }
 
     // ---------------------------------------------------------------- home page
@@ -1259,12 +1525,25 @@
             game: null,         // hud.game: { gameType, mapIdx, private, … }
             lastFrameAt: -1e9,
             life: null,         // the current life's log
-            // One row per record, each a one-split SplitSet: its time is the life's Nth kill.
-            recs: RECORDS.map(def => ({
-                def,
-                sp: new SplitSet(REC_PREFIX + def.id, [def.name]),
-                on: false,      // counting in this life
-            })),
+            // Every record is measured in every life (PBs build up whether or not it's
+            // tracked); the panel shows only the tracked ones.
+            //   'killstreak': a one-split SplitSet, its time = the life's Nth kill
+            //   'highest':    { best, attempts }, the most kills in one life
+            recs: [],
+
+            setRecords(defs) {
+                const old = new Map(this.recs.map(r => [r.def.id, r]));
+                this.recs = defs.map(def => {
+                    const o = old.get(def.id);
+                    if (o && o.def.type === def.type && o.def.kills === def.kills) { o.def = def; return o; }
+                    const key = REC_PREFIX + def.id;
+                    if (def.type === 'highest') {
+                        const st = loadJSON(key, null);
+                        return { def, key, st: st && typeof st === 'object' ? st : { best: null, attempts: 0 }, on: false, lifeBest: false };
+                    }
+                    return { def, key, sp: new SplitSet(key, [def.id], true), on: false };
+                });
+            },
 
             onFrame(d, t) {
                 let hud;
@@ -1307,7 +1586,9 @@
                 };
                 for (const rec of this.recs) {
                     rec.on = !rec.def.modes || rec.def.modes.includes(g.gameType);
-                    if (rec.on) rec.sp.start(false, { log: this.life });
+                    if (!rec.on) continue;
+                    if (rec.sp) rec.sp.start(false, { log: this.life });
+                    else { rec.st.attempts = (rec.st.attempts || 0) + 1; rec.lifeBest = false; rec.log = this.life; saveJSON(rec.key, rec.st); }
                 }
                 this.render();
             },
@@ -1319,7 +1600,12 @@
                 life.kills.push([round1(time), e.killerStreak, e.killerDmgType]);
                 const n = life.kills.length;
                 for (const rec of this.recs) {
-                    if (!rec.on || rec.sp.run.state !== 'running' || n !== rec.def.kills) continue;
+                    if (!rec.on) continue;
+                    if (!rec.sp) {
+                        if (rec.st.best === null || rec.st.best === undefined || n > rec.st.best) { rec.st.best = n; rec.lifeBest = true; saveJSON(rec.key, rec.st); }
+                        continue;
+                    }
+                    if (rec.sp.run.state !== 'running' || n !== rec.def.kills) continue;
                     const res = rec.sp.finish(time);
                     rec.sp.run.oldPb = res.old;
                     if (res.pb) { const { seenInPlay, spawnT, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice(0, n) }; rec.sp.save(); }
@@ -1333,7 +1619,7 @@
                 if (!life || life.end) return;
                 life.end = [round1(t - life.spawnT), why];
                 for (const rec of this.recs) {
-                    const r = rec.on && rec.sp.run;
+                    const r = rec.on && rec.sp && rec.sp.run;
                     if (r && r.state === 'running') { r.time = t - life.spawnT; rec.sp.stop(); }
                 }
                 const { seenInPlay, spawnT, ...saved } = life;
@@ -1343,12 +1629,18 @@
 
             visible() { return this.active && clock.now() - this.lastFrameAt < 2000; },
 
-            // One row per record: name | vs PB | time. In a life, a record's time runs until
-            // its Nth kill and then stops; the big timer is the life itself and runs until it
-            // ends. Between lives each row shows its PB.
+            // Tracked records, one row each: name | vs PB | time. In a life, a record's time
+            // runs until its Nth kill and then stops; the big timer is the life itself and runs
+            // until it ends. Between lives each row shows its PB. Nothing tracked: no panel.
+            shownRecs() {
+                const ids = trackedIds();
+                return this.recs.filter(r => ids.includes(r.def.id));
+            },
+
             render() {
                 let el = document.getElementById('ssoSplits');
-                if (!this.visible()) { if (el) el.style.display = 'none'; return; }
+                const recs = this.shownRecs();
+                if (!this.visible() || !recs.length) { if (el) el.style.display = 'none'; return; }
                 if (!document.body) return;
                 addStyle('ssoPanelStyle', PANEL_CSS);
                 if (!el) {
@@ -1360,8 +1652,11 @@
                     document.body.appendChild(el);
                 }
                 el._onReset = () => {
-                    if (!confirm('Reset PBs and attempts for all killstreak records?')) return;
-                    for (const rec of this.recs) rec.sp.reset();
+                    if (!confirm('Reset your PBs and attempts for the records on this panel?')) return;
+                    for (const rec of this.shownRecs()) {
+                        if (rec.sp) rec.sp.reset();
+                        else { rec.st = { best: null, attempts: 0 }; saveJSON(rec.key, rec.st); }
+                    }
                     this.render();
                 };
                 el.style.display = pref(PREF_SPLITS, true) ? '' : 'none';
@@ -1372,34 +1667,50 @@
                 // While running, the clock counts up in whole game ticks (33.3 ms) like the
                 // offline timer; recorded times stay exact.
                 const lifeTime = !life ? 0 : alive ? Math.floor((clock.now() - life.spawnT) / TICK_MS + 1e-9) * TICK_MS : life.end[0];
-                let rows = '';
-                for (const rec of this.recs) {
-                    const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
-                    const r = rec.sp.run && life && rec.sp.run.log === life ? rec.sp.run : null;
-                    let delta = '', dcls = '', time, tcls = '', row = '';
-                    if (r && r.state === 'finished') {
-                        time = fmtSplit(r.time);
-                        tcls = r.oldPb === null || r.time < r.oldPb ? 'gold' : '';
-                        if (r.oldPb !== null) { delta = fmtDelta(r.time - r.oldPb); dcls = r.time < r.oldPb ? 'gold' : 'behind-lose'; }
-                    } else if (r && r.state === 'running' && alive) {
-                        row = ' sso-cur';
-                        time = fmtSplit(lifeTime);
-                        if (pb !== null) { delta = fmtDelta(lifeTime - pb); dcls = lifeTime < pb ? 'ahead-lose' : 'behind-lose'; }
+                const kills = life ? life.kills.length : 0;
+                let rows = '', att = 0;
+                for (const rec of recs) {
+                    let delta = '', dcls = '', time, tcls = '', row = '', title;
+                    if (rec.sp) {
+                        const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
+                        const r = rec.sp.run && life && rec.sp.run.log === life ? rec.sp.run : null;
+                        att = Math.max(att, st.attempts);
+                        title = `PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives`;
+                        if (r && r.state === 'finished') {
+                            time = fmtSplit(r.time);
+                            tcls = r.oldPb === null || r.time < r.oldPb ? 'gold' : '';
+                            if (r.oldPb !== null) { delta = fmtDelta(r.time - r.oldPb); dcls = r.time < r.oldPb ? 'gold' : 'behind-lose'; }
+                        } else if (r && r.state === 'running' && alive) {
+                            row = ' sso-cur';
+                            time = fmtSplit(lifeTime);
+                            if (pb !== null) { delta = fmtDelta(lifeTime - pb); dcls = lifeTime < pb ? 'ahead-lose' : 'behind-lose'; }
+                        } else {
+                            time = pb !== null ? fmtSplit(pb) : '-';
+                            tcls = 'sso-pb';
+                        }
                     } else {
-                        time = pb !== null ? fmtSplit(pb) : '-';
-                        tcls = 'sso-pb';
+                        // 'highest': this life's kills while alive, else the best.
+                        const best = rec.st.best ?? null;
+                        att = Math.max(att, rec.st.attempts || 0);
+                        title = `Best ${best ?? '-'} · ${rec.st.attempts || 0} lives`;
+                        if (life && rec.on && rec.log === life && (alive || rec.lifeBest)) {
+                            row = alive ? ' sso-cur' : '';
+                            time = String(kills);
+                            tcls = rec.lifeBest ? 'gold' : '';
+                        } else {
+                            time = best !== null ? String(best) : '-';
+                            tcls = 'sso-pb';
+                        }
                     }
-                    rows += `<div class="sso-row${row}" title="PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives"><span class="sso-n">${esc(rec.def.label || rec.def.name)}</span>` +
+                    rows += `<div class="sso-row${row}" title="${esc(title)}"><span class="sso-n">${esc(rec.def.label)}</span>` +
                         `<span class="sso-d ${dcls}">${delta}</span><span class="sso-t ${tcls}">${time}</span></div>`;
                 }
-                const kills = life ? life.kills.length : 0;
-                const att = this.recs.length ? this.recs[0].sp.store.attempts : 0;
                 el.innerHTML =
-                    `<div class="sso-head"><span class="sso-title">Killstreak records</span><span class="sso-att">${att}</span></div>` +
+                    `<div class="sso-head"><span class="sso-title">Records</span><span class="sso-att">${att}</span></div>` +
                     rows +
                     `<div class="sso-timer${life && !alive ? ' sso-ended' : ''}"><span class="sso-kills">${life ? `${kills} kill${kills === 1 ? '' : 's'}` : ''}</span>${fmtSplit(lifeTime)}</div>` +
                     `<div class="sso-foot sso-small"><span>${esc(bindLabel('panel'))} hide · ${att} li${att === 1 ? 'fe' : 'ves'}</span>` +
-                    `<span class="sso-reset" title="Reset all killstreak records">reset</span></div>`;
+                    `<span class="sso-reset" title="Reset your PBs for the records on this panel">reset</span></div>`;
             },
 
             // Top right, under the FPS / ping box (the largest ancestor of #FPS that is
@@ -1416,6 +1727,9 @@
                 el.style.top = b && b.height ? Math.round(b.bottom + 8) + 'px' : '150px';
             },
         };
+
+        pub.setRecords(records.defs);
+        records.listeners.push(() => { pub.setRecords(records.defs); pub.render(); });
 
         // Watch the engine worker: our listener gets a copy of each message; the page's
         // own handler and the messages themselves are untouched.
@@ -1553,11 +1867,13 @@
 
     installSettingsToggle();
     installKeybindTab();
+    installRecordsTab();
+    records.fetch();
     if (IS_OFFLINE_PAGE) {
         offlinePage();
     } else {
         homePage();
         const pub = publicRecords();
-        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab };
+        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab, records, normalizeRecords, setTracked, trackedIds, pbFor, fmtLong };
     }
 })();
