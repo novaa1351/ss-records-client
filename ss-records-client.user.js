@@ -1493,15 +1493,16 @@
     // first) and World Records: every record from records.json as a card with holder,
     // time (or streak), game version, your PB, and a Track box for the public panel.
     const WR_CSS = `
-        /* The profile box has a fixed height: lay it out as a column so World Records can
-           take the rest of it and scroll inside (like the game's own touch layout). */
-        .profile-page-content.ssr-tabs { display: flex; flex-direction: column; }
-        .profile-page-content.ssr-tabs > * { flex: none; }
+        /* The profile box has a fixed height. While World Records shows (only then, so the
+           Statistics tab keeps the game's own layout), lay the box out as a column so our
+           section takes the rest of it and scrolls inside, like the game's touch layout. */
+        .profile-page-content.ssr-wr-open { display: flex; flex-direction: column; }
+        .profile-page-content.ssr-wr-open > * { flex: none; }
         .ssr-proftabs { display: flex; gap: .6em; padding: 1em 1.5em 0; }
         .ssr-proftabs .ss_button { margin: 0; min-width: 10em; }
         .profile-page-content.ssr-wr-open .profile-stat-wrap { display: none !important; }
         .profile-page-content:not(.ssr-wr-open) #ssr_wr { display: none !important; }
-        .profile-page-content.ssr-tabs > #ssr_wr { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; margin: 1em 1em 1em 1.5em; padding-right: .6em; }
+        .profile-page-content.ssr-wr-open > #ssr_wr { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; margin: 1em 1em 1em 1.5em; padding-right: .6em; }
         #ssr_wr .ssr-wr-cat + .ssr-wr-cat { margin-top: 1.4em; }
         #ssr_wr .ssr-wr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16em, 1fr)); gap: .8em; margin-top: .6em; }
         #ssr_wr .ssr-wr-card { padding: .8em 1em .9em; }
