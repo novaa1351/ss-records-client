@@ -1539,7 +1539,7 @@
         .ssr-proftabs .ss_button { margin: 0; min-width: 10em; }
         .profile-page-content.ssr-wr-open .profile-stat-wrap { display: none !important; }
         .profile-page-content:not(.ssr-wr-open) #ssr_wr { display: none !important; }
-        .profile-page-content.ssr-wr-open > #ssr_wr { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; margin: 1em 1em 1em 1.5em; padding-right: .6em; }
+        .profile-page-content.ssr-wr-open > #ssr_wr { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; margin: 1em 1em 1em 1.5em; padding-right: .6em; }
         #ssr_wr .ssr-wr-cat + .ssr-wr-cat { margin-top: 1.4em; }
         #ssr_wr .ssr-wr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16em, 1fr)); gap: .8em; margin-top: .6em; }
         #ssr_wr .ssr-wr-card { padding: .8em 1em .9em; }
@@ -1558,7 +1558,7 @@
     `;
 
     function installRecordsTab() {
-        const ui = { tab: 'stats', wasShown: false, renderedAt: 0 };
+        const ui = { tab: 'stats', wasShown: false, renderedAt: 0, html: '' };
         const shown = el => !!el && el.getClientRects().length > 0;
         const sound = n => { try { BAWK.play(n); } catch {} };
         const page = () => {
@@ -1617,7 +1617,14 @@
             }
             const info = [records.source, records.updated && `updated ${records.updated}`].filter(Boolean).join(' · ');
             html += `<p class="ssr-wr-foot text_white">${esc(info)}${info ? ' · ' : ''}Tracked records show on your split timer in public games.</p>`;
+            // Refreshing every 2 s used to rebuild the cards inside the scrolling box, and
+            // Chrome's scroll anchoring then moved the list each time. Only rebuild when
+            // something changed, and keep the scroll position when it does.
+            if (html === ui.html) return;
+            ui.html = html;
+            const top = sec.scrollTop;
             sec.innerHTML = html;
+            sec.scrollTop = top;
         }
 
         function inject(pg) {
@@ -1639,6 +1646,7 @@
                 stats.parentElement.insertBefore(bar, stats);
             }
             if (!document.getElementById('ssr_wr')) {
+                ui.html = '';
                 const sec = document.createElement('section');
                 sec.id = 'ssr_wr';
                 sec.addEventListener('change', e => {
