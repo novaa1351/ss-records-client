@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records Client
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      3.3.0
+// @version      3.4.0
 // @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
 // @match        https://shellshock.io/*
 // @match        https://shellgame.me/*
@@ -60,7 +60,7 @@
 (() => {
     'use strict';
 
-    const VERSION = '3.3.0';
+    const VERSION = '3.4.0';
     const TAG = '[SS Records]';
     const log = (...a) => console.log(TAG, ...a);
     const warned = new Set();
@@ -92,6 +92,7 @@
         { id: 'practice', label: 'Practice Spawn', def: { code: 'F7', label: 'F7' }, play: true },
         { id: 'bestView', label: 'PB / Best Segments', def: { code: 'F8', label: 'F8' } },
         { id: 'panel', label: 'Show / Hide Splits', def: { code: 'F9', label: 'F9' } },
+        { id: 'arm', label: 'Arm Recorder', def: { code: 'F4', label: 'F4' } },
     ];
 
     const TICK_MS = 1000 / 30;            // engine physics step
@@ -1335,10 +1336,231 @@
                         settingsUi.togglers.misc.find(e => e.id === SETTING_ID);
                     if (entry) setPref(PREF_ENABLED, !!entry.value);
                     if (bindTab.draft) saveBinds(bindTab.draft);   // Confirm saves our keybinds tab too
+                    if (bindTab.recDraft) saveJSON(PREF_REC, bindTab.recDraft);   // …and its recording settings
                 } catch (e) { warn('applyUi', 'could not read our settings', e); }
                 return origApply.apply(this, arguments);
             };
         });
+    }
+
+    // ---------------------------------------------------------------- recording
+
+    // Records each tracked life / parkour run straight from this tab and keeps the clip
+    // only if a tracked record was completed (or beaten, with "Only save PBs"). Idea:
+    // Sharkbucks' "Clip Recorder" userscript; this is our own implementation.
+    // The browser lets a page record itself only after the player shares the tab: one
+    // "Arm Recorder" (F4, or the button in Settings) per session. Clips go to Downloads,
+    // or are written as they record into a folder the player picked (File System Access),
+    // with an optional run log (.json) beside each one.
+    const PREF_REC = 'ssrRec';
+    const REC_DEFAULTS = { enabled: false, onlyPB: false, log: true, quality: '720p30', target: 'downloads', folderName: '' };
+    const QUALITY = {
+        '720p30': { label: '720p · 30 fps (lighter)', width: 1280, height: 720, fps: 30, bitrate: 2500000 },
+        '1080p60': { label: '1080p · 60 fps', width: 1920, height: 1080, fps: 60, bitrate: 6000000 },
+    };
+    const MIME_TYPES = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const CLIP_TAIL_MS = 2000;          // kept clips run on a little (the finish / the death)
+    const recSettings = () => ({ ...REC_DEFAULTS, ...(loadJSON(PREF_REC, null) || {}) });
+
+    // A tiny IndexedDB key-value store, for the chosen folder (a handle can't go in localStorage).
+    function kv(op, key, val) {
+        return new Promise((resolve, reject) => {
+            if (typeof indexedDB === 'undefined') { reject(new Error('no IndexedDB')); return; }
+            const req = indexedDB.open('ssr', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('kv');
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const tx = req.result.transaction('kv', op === 'get' ? 'readonly' : 'readwrite');
+                const q = op === 'get' ? tx.objectStore('kv').get(key) : tx.objectStore('kv').put(val, key);
+                q.onsuccess = () => resolve(q.result);
+                q.onerror = () => reject(q.error);
+            };
+        });
+    }
+
+    const pad2 = n => String(n).padStart(2, '0');
+    const fileStamp = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}_${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
+    const fileSafe = x => String(x).replace(/[^\w.-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+    const fileTime = ms => fmtSplit(ms).replace(':', 'm') + 's';
+
+    // Which completed records keep a clip: tracked ones (parkour always counts), and with
+    // "Only save PBs", only new PBs.
+    function clipKeeps(saves, settings, tracked) {
+        return saves.filter(x => (x.offline || tracked.includes(x.id)) && (!settings.onlyPB || x.pb));
+    }
+
+    const recorder = {
+        stream: null,       // the shared tab (getDisplayMedia)
+        dir: null,          // folder handle, when saving to a folder
+        clips: new Set(),   // recording now (a kept clip's tail can overlap the next clip)
+        pending: null,      // public: started when we went back into play, waiting for the spawn
+        mime: null,
+        baseTitle: null,
+
+        supported() { return typeof navigator !== 'undefined' && !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function' && typeof MediaRecorder === 'function'; },
+        folderSupported() { return typeof window.showDirectoryPicker === 'function'; },
+        armed() { return !!this.stream && this.stream.getVideoTracks().some(t => t.readyState === 'live'); },
+
+        // Needs a click / key press (the browser's rule): share this tab, and allow the folder.
+        async arm() {
+            const s = recSettings();
+            if (!this.supported()) { toast('Recording is not supported in this browser'); return false; }
+            if (s.target === 'folder' && this.folderSupported()) await this.openFolder(true);
+            if (this.armed()) { toast('Recorder already armed'); return true; }
+            const q = QUALITY[s.quality] || QUALITY['720p30'];
+            try {
+                this.stream = await navigator.mediaDevices.getDisplayMedia({
+                    video: { width: { max: q.width }, height: { max: q.height }, frameRate: { ideal: q.fps, max: q.fps } },
+                    audio: true, preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', systemAudio: 'exclude',
+                });
+            } catch (e) {
+                warn('rec-arm', 'tab sharing refused or failed', e);
+                toast(e && e.name === 'InvalidStateError' ? `Press ${bindLabel('arm')} again to share the tab` : 'Recorder not armed (tab sharing was cancelled)');
+                return false;
+            }
+            const track = this.stream.getVideoTracks()[0];
+            if (track && 'contentHint' in track) track.contentHint = 'motion';
+            if (track) track.addEventListener('ended', () => { this.stream = null; toast('Recorder disarmed (tab sharing stopped)'); this.title(); });
+            this.mime = MIME_TYPES.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';
+            log(`recorder armed (${this.mime || 'default format'}, ${q.label})`);
+            toast(s.enabled ? 'Recorder armed – tracked runs will be recorded' : 'Recorder armed – turn on auto-record in Settings to use it');
+            this.title();
+            return true;
+        },
+
+        // The saved folder, with permission to write (asks if needed: `ask` must be a click).
+        async openFolder(ask) {
+            try {
+                const h = this.dir || await kv('get', 'clipDir');
+                if (!h) return null;
+                let perm = await h.queryPermission({ mode: 'readwrite' });
+                if (perm !== 'granted' && ask) perm = await h.requestPermission({ mode: 'readwrite' });
+                this.dir = perm === 'granted' ? h : null;
+            } catch (e) { warn('rec-folder', 'clip folder not available', e); this.dir = null; }
+            if (!this.dir && ask) toast('No access to the clip folder – clips go to Downloads');
+            return this.dir;
+        },
+
+        ext() { return /mp4/.test(this.mime || '') ? 'mp4' : 'webm'; },
+
+        // Starts a clip now (if auto-record is on and the recorder is armed).
+        start(kind) {
+            const s = recSettings();
+            if (!s.enabled || !this.armed()) return null;
+            const q = QUALITY[s.quality] || QUALITY['720p30'];
+            let mr;
+            try {
+                mr = new MediaRecorder(this.stream, { ...(this.mime ? { mimeType: this.mime } : {}), videoBitsPerSecond: q.bitrate, audioBitsPerSecond: 96000 });
+            } catch (e) { warn('rec-start', 'could not start recording', e); return null; }
+            const clip = { kind, t0: performance.now(), date: new Date(), recorder: mr, chunks: [], file: null, writable: null, writes: Promise.resolve(), name: null, ending: false };
+            const toFolder = s.target === 'folder' && this.dir;
+            if (toFolder) {
+                // Written to disk as it records (long runs don't fill memory); deleted if not kept.
+                clip.name = `SSR_${fileStamp(clip.date)}_${kind}.${this.ext()}`;
+                const dir = this.dir;
+                clip.writes = dir.getFileHandle(clip.name, { create: true })
+                    .then(fh => { clip.file = fh; clip.dir = dir; return fh.createWritable(); })
+                    .then(w => { clip.writable = w; })
+                    .catch(e => { warn('rec-file', 'could not write to the clip folder – keeping this clip in memory', e); clip.file = null; });
+            }
+            mr.ondataavailable = e => {
+                if (!e.data || !e.data.size) return;
+                if (toFolder) clip.writes = clip.writes.then(() => (clip.writable ? clip.writable.write(e.data) : clip.chunks.push(e.data))).catch(err => warn('rec-write', err));
+                else clip.chunks.push(e.data);
+            };
+            mr.onerror = e => warn('rec-error', 'recording error – this clip may be incomplete', e && e.error);
+            try { mr.start(1000); } catch (e) { warn('rec-start', 'could not start recording', e); return null; }
+            this.clips.add(clip);
+            this.title();
+            return clip;
+        },
+
+        // Ends a clip: kept → saved (after a short tail), else thrown away.
+        // meta: { saves, log, spawnAt (ms into the video where the run / life starts) }
+        end(clip, keep, meta = {}) {
+            if (!clip || clip.ending) return;
+            clip.ending = true;
+            const s = recSettings();
+            setTimeout(async () => {
+                await new Promise(res => {
+                    const mr = clip.recorder;
+                    if (mr.state === 'inactive') { res(); return; }
+                    mr.onstop = () => res();
+                    try { mr.stop(); } catch { res(); }
+                });
+                try { await clip.writes; } catch {}
+                this.clips.delete(clip);
+                this.title();
+                if (!keep) {
+                    if (clip.writable) { try { await clip.writable.abort(); } catch {} }
+                    if (clip.file) { try { await clip.dir.removeEntry(clip.file.name); } catch {} }
+                    return;
+                }
+                const top = (meta.saves || [])[0];
+                const base = `SSR_${fileStamp(clip.date)}` + (top ? `_${fileSafe(top.label || top.name)}_${top.unit === 'time' ? fileTime(top.value) : top.value}` : `_${clip.kind}`);
+                const sidecar = {
+                    client: 'SS Records Client', version: VERSION, kind: clip.kind, recordedAt: clip.date.toISOString(),
+                    video: { file: null, mimeType: clip.recorder.mimeType || this.mime || '', startsAtMs: 0, runStartsAtMs: meta.spawnAt !== undefined ? Math.round(meta.spawnAt) : null },
+                    completed: meta.saves || [], log: meta.log || null,
+                };
+                try {
+                    let file;
+                    if (clip.writable) {
+                        await clip.writable.close();
+                        file = clip.file.name;
+                        try { if (typeof clip.file.move === 'function') { await clip.file.move(`${base}.${this.ext()}`); file = `${base}.${this.ext()}`; } } catch {}
+                        sidecar.video.file = file;
+                        if (s.log) {
+                            const jf = await clip.dir.getFileHandle(file.replace(/\.\w+$/, '.json'), { create: true });
+                            const w = await jf.createWritable();
+                            await w.write(JSON.stringify(sidecar, null, 2));
+                            await w.close();
+                        }
+                    } else {
+                        file = `${base}.${this.ext()}`;
+                        sidecar.video.file = file;
+                        downloadBlob(new Blob(clip.chunks, { type: clip.recorder.mimeType || this.mime || 'video/webm' }), file);
+                        if (s.log) setTimeout(() => downloadBlob(new Blob([JSON.stringify(sidecar, null, 2)], { type: 'application/json' }), `${base}.json`), 400);
+                    }
+                    toast(`Clip saved: ${file}`);
+                    log('clip saved', file);
+                } catch (e) { warn('rec-save', 'could not save the clip', e); toast('Clip could not be saved (see console)'); }
+            }, keep ? CLIP_TAIL_MS : 0);
+        },
+
+        // Tab title shows the state (it isn't part of the recording, unlike anything on the page).
+        title() {
+            const mark = this.clips.size ? '🔴 REC · ' : this.armed() && recSettings().enabled ? '⚪ ' : '';
+            const cur = document.title || '';
+            const plain = cur.replace(/^(🔴 REC · |⚪ )/, '');
+            if (cur !== mark + plain) document.title = mark + plain;
+        },
+    };
+    window.__ssrRecorder = recorder;
+
+    function downloadBlob(blob, name) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.style.display = 'none';
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        if (a.remove) a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    // The Arm Recorder keybind (a key press counts as the click the browser needs).
+    function installRecorderKeys() {
+        const onBind = (code, e) => {
+            if (actionFor(code) !== 'arm') return;
+            e.preventDefault();
+            e.stopPropagation();
+            recorder.arm();
+        };
+        window.addEventListener('keydown', e => { if (!e.repeat) onBind(e.code, e); }, true);
+        window.addEventListener('mousedown', e => onBind('MOUSE ' + e.button, e), true);
+        setInterval(() => recorder.title(), 1000);
     }
 
     // ------------------------------------------------- settings: keybinds tab
@@ -1350,6 +1572,7 @@
     // them at once, as the game does with its own settings.
     const bindTab = {
         draft: null,        // binds being edited while the popup is open
+        recDraft: null,     // recording settings being edited
         capturing: null,    // action id waiting for a key
         open: false,        // our tab is showing
     };
@@ -1358,8 +1581,13 @@
         #popupInnards.ssr-open > :not(#settings_ssr) { display: none !important; }
         #settings_ssr .ssr-list { display: flex; flex-direction: column; }
         #settings_ssr .settings-binding { display: flex; align-items: center; gap: .5em; }
-        #settings_ssr .ssr-help { font-size: .9em; line-height: 1.4; }
-        #settings_ssr .ssr-help p { margin: 0 0 .7em; }
+        #settings_ssr .ssr-note { font-size: .85em; line-height: 1.35; margin: .6em 0 0; }
+        #settings_ssr .ssr-rec-body { display: flex; flex-direction: column; gap: .15em; }
+        #settings_ssr .ssr-rec .ss_checkbox { margin: .15em 0; }
+        #settings_ssr .ssr-rec-row { display: flex; align-items: center; gap: .6em; flex-wrap: wrap; margin: .25em 0; }
+        #settings_ssr .ssr-rec-row .label { margin: 0; }
+        #settings_ssr .ssr-rec-row .ss_select { margin: 0; }
+        #settings_ssr .ssr-rec-row .ss_button { margin: 0; }
         #ssr_button svg { height: 2.1em; width: auto; color: #fff; }
     `;
     const STOPWATCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -1460,6 +1688,63 @@
             }
         }
 
+        // ---- Recording settings (a draft too: Confirm saves, Cancel drops)
+        function renderRec() {
+            const body = document.querySelector('#settings_ssr .ssr-rec-body');
+            const d = bindTab.recDraft;
+            if (!body || !d) return;
+            if (!recorder.supported()) { body.innerHTML = '<p class="ssr-note text_blue8">Recording isn\'t supported in this browser.</p>'; return; }
+            const box = (k, text) => `<label class="ss_checkbox label">${esc(text)}<input type="checkbox" data-k="${k}"${d[k] ? ' checked' : ''}><span class="checkmark"></span></label>`;
+            const folderOk = recorder.folderSupported();
+            body.innerHTML =
+                box('enabled', 'Auto-record tracked runs') +
+                box('onlyPB', 'Only save PBs (otherwise every completion)') +
+                box('log', 'Save the run log (.json) with each clip') +
+                `<label class="ssr-rec-row"><span class="label">Quality</span><select class="ss_select" data-k="quality">` +
+                Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select></label>' +
+                `<label class="ssr-rec-row"><span class="label">Save to</span><select class="ss_select" data-k="target">` +
+                `<option value="downloads"${d.target !== 'folder' ? ' selected' : ''}>Downloads folder</option>` +
+                `<option value="folder"${d.target === 'folder' ? ' selected' : ''}${folderOk ? '' : ' disabled'}>A folder I choose${folderOk ? '' : ' (not supported here)'}</option></select></label>` +
+                (d.target === 'folder' ? `<div class="ssr-rec-row"><span class="ssr-note text_blue8">${esc(d.folderName || 'No folder chosen')}</span><button type="button" class="ss_button btn_sm btn_blue bevel_blue" data-act="folder">Choose…</button></div>` : '') +
+                `<div class="ssr-rec-row"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
+                '<p class="ssr-note text_blue8">Recording uses CPU: if the game slows down, pick the lighter quality. Recording idea: Sharkbucks\' Clip Recorder.</p>';
+            renderRecStatus();
+        }
+        function renderRecStatus() {
+            const el = document.querySelector('#settings_ssr .ssr-rec-status');
+            if (!el) return;
+            const text = recorder.armed() ? (recorder.clips.size ? '● Recording' : 'Armed: sharing this tab')
+                : `Not armed: press ${bindLabel('arm')} or this button once each time you open the game`;
+            if (el.textContent !== text) el.textContent = text;
+        }
+        async function pickFolder() {
+            const d = bindTab.recDraft;
+            try {
+                const h = await window.showDirectoryPicker({ id: 'ssr-clips', mode: 'readwrite', startIn: 'videos' });
+                await kv('put', 'clipDir', h);
+                recorder.dir = h;
+                if (d) { d.target = 'folder'; d.folderName = h.name; }
+            } catch (e) {
+                if (!(e && e.name === 'AbortError')) warn('rec-folder', 'could not use that folder', e);
+                if (d && !d.folderName) d.target = 'downloads';
+            }
+            renderRec();
+        }
+        function onRecChange(e) {
+            const k = e.target && e.target.dataset && e.target.dataset.k, d = bindTab.recDraft;
+            if (!k || !d) return;
+            if (e.target.type === 'checkbox') d[k] = e.target.checked;
+            else d[k] = e.target.value;
+            sound('ui_onchange');
+            if (k === 'target' && d.target === 'folder' && !d.folderName) { pickFolder(); return; }
+            if (k === 'target') renderRec();
+        }
+        function onRecClick(e) {
+            const act = e.target && e.target.dataset && e.target.dataset.act;
+            if (act === 'folder') pickFolder();
+            else if (act === 'arm') recorder.arm().then(renderRecStatus);
+        }
+
         function inject(ctrl) {
             addStyle('ssrTabStyle', TAB_CSS);
             const row = ctrl.parentElement, popup = row && row.parentElement;
@@ -1486,13 +1771,15 @@
                 sec.id = 'settings_ssr';
                 sec.className = 'settings-section settings-columns';
                 sec.innerHTML =
-                    '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div></div>' +
-                    '<div class="f_col ssr-help text_blue8">' +
-                    '<p><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play.</p>' +
-                    '<p><b>PB / Best Segments</b> and <b>Show / Hide Splits</b> work offline and in public games, and in the menus too when bound to an F-key.</p>' +
-                    '<p>A key can only do one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>';
+                    '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div>' +
+                    '<p class="ssr-note text_blue8"><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play; the others work everywhere, and in the menus too on an F-key. ' +
+                    'A key does one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>' +
+                    '<div class="f_col ssr-rec"><h3 class="h-short">Recording</h3><div class="ssr-rec-body"></div></div>';
+                sec.addEventListener('change', onRecChange);
+                sec.addEventListener('click', onRecClick);
                 inn.appendChild(sec);
                 renderRows();
+                renderRec();
             }
             const reset = popup.querySelector('.btn_yolk');
             if (reset && !reset.__ssr) {
@@ -1501,7 +1788,10 @@
                     bindTab.capturing = null;
                     bindTab.draft = defaultBinds();
                     saveBinds(bindTab.draft);
+                    bindTab.recDraft = { ...REC_DEFAULTS };
+                    saveJSON(PREF_REC, bindTab.recDraft);
                     renderRows();
+                    renderRec();
                 }, true);
             }
         }
@@ -1510,14 +1800,17 @@
             const ctrl = document.getElementById('controller_button');
             if (!shown(ctrl)) {
                 // Closed (Confirm already saved through applyUiSettings; Cancel drops the draft).
-                if (bindTab.draft) { bindTab.draft = null; bindTab.capturing = null; closeTab(); }
+                if (bindTab.draft) { bindTab.draft = null; bindTab.recDraft = null; bindTab.capturing = null; closeTab(); }
                 return;
             }
             if (!bindTab.draft) {
                 bindTab.draft = savedBinds();
+                bindTab.recDraft = recSettings();
                 dropGameConflicts(bindTab.draft, gameList());
                 renderRows();
+                renderRec();
             }
+            renderRecStatus();
             if (!document.getElementById('ssr_button') || !document.getElementById('settings_ssr')) inject(ctrl);
             // The game's binder took a key one of ours had: ours lets go of it.
             if (bindTab.capturing === null && dropGameConflicts(bindTab.draft, gameList())) renderRows();
@@ -1974,6 +2267,7 @@
                 const live = !!pos && !!hud && hud.inPlay === true;
                 const r = this.sp.start(this.practice, {
                     state: live ? 'running' : 'armed', ticks: 0, prev: live ? [+pos[0], +pos[1], +pos[2]] : null, next, armedTicks: 0,
+                    t0Perf: live ? performance.now() : null,
                     log: {
                         v: VERSION, kind: 'parkour', map: file, hash, when: Date.now(), practice: this.practice,
                         start: pos ? { pos, yaw: hud.look ? hud.look[0] : null } : null,
@@ -1982,6 +2276,8 @@
                 });
                 this.sp.skipTo(next);
                 r.time = 0;
+                // Record real runs (not practice): kept if finished, thrown away otherwise.
+                if (!this.practice) this.clip = recorder.start('parkour');
                 this.render();
             },
 
@@ -1990,6 +2286,7 @@
                 if (!r || r.state === 'finished') return;
                 if (r.state === 'running' && r.log) this.saveLog(r, why);
                 if (r.state === 'running' && !r.practice) this.chain = [];   // an unfinished run breaks "in a row"
+                if (this.clip) { recorder.end(this.clip, false); this.clip = null; }
                 this.sp.abandon();
                 this.render();
             },
@@ -2017,6 +2314,7 @@
                     // First tick in play since the respawn: this is t = 0.
                     r.state = 'running';
                     r.prev = cur;
+                    r.t0Perf = performance.now();
                     r.log.start = { pos: cur, yaw: hud.look ? hud.look[0] : null };
                     this.renderTimer();
                     return;
@@ -2066,6 +2364,12 @@
 
             finished(r, res) {
                 this.saveLog(r, 'finished');
+                if (this.clip) {
+                    const saves = res.practice ? [] : [{ id: file, name: this.mapName, label: this.mapName, value: Math.round(r.time * 1000) / 1000, unit: 'time', pb: !!res.pb, offline: true }];
+                    const keep = clipKeeps(saves, recSettings(), []).length > 0;
+                    recorder.end(this.clip, keep, { saves, log: r.log, spawnAt: r.t0Perf !== null ? r.t0Perf - this.clip.t0 : undefined });
+                    this.clip = null;
+                }
                 const names = this.route.names;
                 log(`run finished${r.practice ? ' (practice)' : ''}: ${fmtTime(r.time)} (${r.ticks} ticks)`,
                     r.splits.map((t, i) => `${names[i]} ${t === null ? '-' : fmtSplit(t)}`).join(' | '));
@@ -2191,7 +2495,7 @@
                 });
             },
         };
-        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows, savedBinds, pbFor, records };
+        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows, savedBinds, pbFor, records, recorder };
 
         // Draw 00:00.000 and the splits as soon as the game screen exists, and keep the panel
         // in place between runs (during a run it redraws every tick).
@@ -2214,7 +2518,7 @@
         // Our keybinds (Settings → the stopwatch tab); mouse buttons count too ("MOUSE n").
         const onBind = (code, e) => {
             const id = actionFor(code);
-            if (!id) return;
+            if (!id || id === 'arm') return;   // arm: the recorder's own key handler
             e.preventDefault();
             e.stopPropagation();
             if (id === 'panel') {
@@ -2321,6 +2625,7 @@
                     mode: g.gameType, mapIdx: g.mapIdx, map: maps && maps[g.mapIdx] ? maps[g.mapIdx].name : null,
                     spawnT: t, kills: [], pings: [], end: null, seenInPlay: false,
                     voids: {}, powerups: [],
+                    saves: [],      // records completed (fastest) or beaten (highest, power-ups) this life
                     // live state (not saved)
                     me: hud && hud.me, base: null, baseAt: 0, hp: null, carrying: false,
                 };
@@ -2338,6 +2643,9 @@
                         saveJSON(rec.key, rec.st);
                     } else { rec.active = null; rec.last = null; rec.lifeBest = false; rec.log = this.life; }
                 }
+                // The clip that started when we went back into play, or one from now.
+                this.clip = recorder.pending || recorder.start('public');
+                recorder.pending = null;
                 this.render();
             },
 
@@ -2411,6 +2719,7 @@
                     rec.st.best = dur;
                     rec.lifeBest = true;
                     saveJSON(rec.key, rec.st);
+                    if (life) life.saves.push({ id: rec.def.id, name: rec.def.name, label: rec.def.label, value: Math.round(dur), unit: 'time', pb: true });
                     toast(`${rec.def.name}: ${fmtTime(dur)}${old !== null && old !== undefined ? ' – New PB!' : ' – First PB!'}`);
                 }
             },
@@ -2437,6 +2746,7 @@
                     if (rec.sp.run.state !== 'running' || rec.count !== def.kills) continue;
                     const res = rec.sp.finish(time);
                     rec.sp.run.oldPb = res.old;
+                    life.saves.push({ id: def.id, name: def.name, label: def.label, value: Math.round(time), unit: 'time', pb: !!res.pb });
                     if (res.pb) { const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice() }; rec.sp.save(); }
                     toast(`${def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
                 }
@@ -2452,9 +2762,17 @@
                     const r = rec.sp && rec.sp.run;
                     if (r && r.state === 'running') { r.time = t - life.spawnT; rec.sp.stop(); }
                     if (rec.def.kind === 'powerup' && rec.active !== null) this.closePowerup(rec, t);
+                    if (rec.def.kind === 'highestStreak' && rec.lifeBest) life.saves.push({ id: rec.def.id, name: rec.def.name, label: rec.def.label, value: rec.st.best, unit: 'streak', pb: true });
                 }
                 const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...saved } = life;
                 appendRun('public', saved);
+                // The clip of this life: kept if it completed (or beat) a tracked record.
+                if (this.clip) {
+                    const kept = clipKeeps(life.saves, recSettings(), trackedIds());
+                    const saves = [...kept, ...life.saves.filter(x => !kept.includes(x))];
+                    recorder.end(this.clip, kept.length > 0, { saves, log: saved, spawnAt: life.spawnT - this.clip.t0 });
+                    this.clip = null;
+                }
                 this.render();
             },
 
@@ -2587,6 +2905,14 @@
 
         pub.setRecords(records.defs);
         records.listeners.push(() => { pub.setRecords(records.defs); pub.render(); });
+
+        // Recording: going back into play (the Play click) starts the clip, so the spawn is
+        // in it. No spawn within 15 s (spectating, say): thrown away.
+        document.addEventListener('pointerlockchange', () => {
+            if (!document.pointerLockElement || !pub.active || pub.clip || recorder.pending) return;
+            const clip = recorder.pending = recorder.start('public');
+            if (clip) setTimeout(() => { if (recorder.pending === clip) { recorder.pending = null; recorder.end(clip, false); } }, 15000);
+        });
 
         // Watch the engine worker: our listener gets a copy of each message; the page's
         // own handler and the messages themselves are untouched.
@@ -2724,6 +3050,7 @@
 
     installSettingsToggle();
     installKeybindTab();
+    installRecorderKeys();
     installRecordsTab();
     records.fetch();
     if (IS_OFFLINE_PAGE) {
@@ -2731,6 +3058,6 @@
     } else {
         homePage();
         const pub = publicRecords();
-        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab, records, normalizeRecords, setTracked, trackedIds, pbFor, fmtLong };
+        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab, records, normalizeRecords, setTracked, trackedIds, pbFor, fmtLong, recorder, clipKeeps };
     }
 })();

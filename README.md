@@ -121,6 +121,19 @@ Edit `records.json` on GitHub and commit. Each record looks like:
   - `parkour` (`map`: `parkour1` / `parkour2` / `parkour3`), `parkourAvg` (`map`, `runs`), `ctsScore`, `powerup` (`"eggBreaker"` / `"miniEgg"`), `oneShot`
 - Bump `updated` at the top (e.g. `"2026-12-20"`). Players see it under the list, and the client only takes a list that's at least as new as the one it has.
 
+## Recording (prototype)
+
+The client can record your tracked runs by itself, with no OBS needed, and keep only the ones that count.
+
+- Turn it on in **Settings → the stopwatch tab → Recording → Auto-record tracked runs**. It's off by default because video encoding uses CPU.
+- Once each time you open the game, press **Arm Recorder** (**F4**) or the button in Settings, then allow **sharing this tab**. Browsers never let a page record itself without asking. The tab title shows ⚪ while armed and 🔴 REC while recording.
+- **Public games:** recording starts when you click Play (so the spawn is in the clip) and stops when the life ends. The clip is kept if a tracked record was completed (a fastest killstreak) or beaten (a highest streak or power-up PB); otherwise it's thrown away.
+- **Offline parkour:** each real run is recorded; finished runs are kept, and resets and Esc throw the clip away. Practice runs aren't recorded.
+- **Only save PBs**, or save every completion. **Quality:** 720p/30 (lighter) or 1080p/60. **Save to:** your Downloads folder, or a folder you choose; with a folder, clips are written to disk as they record, which is better for long runs.
+- **Run log:** an optional `.json` file next to each clip, with the client version, what was completed, and every kill / split with its time, plus where in the video the run starts, so a verifier can match the two.
+
+Recording idea: Sharkbucks' *Clip Recorder* userscript.
+
 ## Keybinds
 
 **Settings → the stopwatch tab** (next to keyboard, controller and display) lists this client's keybinds: Reset Run, Real Start, Practice Spawn, PB / Best Segments and Show / Hide Splits.
@@ -151,7 +164,7 @@ If a game update breaks something, that feature switches off with an `[SS Record
 
 ## Development
 
-- Tests: `node test/splits.test.js` (offline timer and splits), `node test/records.test.js` (public records) and `node test/keybinds.test.js` (keybinds). They load the real script with stubbed browser globals and the real parkour maps (cached in `test/.maps/`), with a fake engine in place of the game's.
+- Tests: `node test/splits.test.js` (offline timer and splits), `node test/records.test.js` (public records), `node test/keybinds.test.js` (keybinds) and `node test/recorder.test.js` (recording). They load the real script with stubbed browser globals and the real parkour maps (cached in `test/.maps/`), with a fake engine in place of the game's.
 - Dev loader: `dev/ss-records-client.dev.user.js` (gitignored, because it has a local path) `@require`s the script from your project folder, so edits apply on reload. In Tampermonkey, enable *Allow access to file URLs* (chrome://extensions → Tampermonkey → Details), install the dev loader, and switch the normal script off.
 - `tools/ss-probe.user.js`: a dev-only probe that records what the engine tells the page (see the engine notes).
 

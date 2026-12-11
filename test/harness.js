@@ -36,6 +36,7 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
     const mkEl = id => ({
         id, children: [], style: {}, className: '', textContent: '', innerHTML: '', parentElement: null,
         classList: { toggle() {}, contains: () => false }, addEventListener() {}, getBoundingClientRect: () => rect,
+        click() { if (this.download) downloads.push({ name: this.download, blob: blobs.get(this.href) }); },
         appendChild(c) { c.parentNode = this; this.children.push(c); if (c.id) elements[c.id] = c; return c; },
     });
     elements.shellStreakContainer = mkEl('shellStreakContainer');
@@ -58,7 +59,18 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         emit(data) { for (const f of this.ls) f({ data }); }
     }
 
-    const intervals = [];
+    const intervals = [], timeouts = [], downloads = [], blobs = new Map();
+    // Fake tab capture + MediaRecorder: each recorder hands over one chunk when stopped.
+    const recorders = [];
+    const media = {
+        navigator: { mediaDevices: { getDisplayMedia: async opts => { media.lastOpts = opts; return { getVideoTracks: () => [{ readyState: 'live', addEventListener() {} }], getAudioTracks: () => [] }; } } },
+        MediaRecorder: class {
+            static isTypeSupported(m) { return m === 'video/webm;codecs=vp9,opus'; }
+            constructor(stream, opts) { this.mimeType = opts.mimeType || ''; this.state = 'inactive'; recorders.push(this); }
+            start() { this.state = 'recording'; }
+            stop() { this.state = 'inactive'; if (this.ondataavailable) this.ondataavailable({ data: new Blob(['video']) }); if (this.onstop) this.onstop(); }
+        },
+    };
     const win = {
         ...globals,
         localStorage, document, location: { search, pathname: '/', assign() {} },
@@ -70,7 +82,9 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         window: win, document, localStorage, Storage, location: win.location, performance,
         FinalizationRegistry, HTMLCanvasElement, XMLHttpRequest: class {},
         fetch: () => Promise.resolve({ text: () => Promise.resolve(map), arrayBuffer: () => Promise.resolve(new ArrayBuffer(3)), json: () => Promise.resolve(JSON.parse(map || '{}')) }),
-        setInterval: f => intervals.push(f), setTimeout: () => 0, clearTimeout() {}, clearInterval: id => { intervals[id - 1] = null; },
+        setInterval: f => intervals.push(f), setTimeout: f => timeouts.push(f), clearTimeout() {}, clearInterval: id => { intervals[id - 1] = null; },
+        navigator: media.navigator, MediaRecorder: media.MediaRecorder,
+        URL: { createObjectURL: b => { const u = 'blob:' + blobs.size; blobs.set(u, b); return u; }, revokeObjectURL() {} },
         extern: globals.extern, vueData: globals.vueData, BAWK: { play() {} },
         console: { log() {}, warn: (...a) => warnings.push(a.join(' ')), error: console.error }, confirm: () => true, innerWidth: 1920,
     };
@@ -87,6 +101,14 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         time: () => now, setTime: t => { now = t; },
         // Runs every setInterval callback once (the script polls for the game's UI).
         runIntervals: () => intervals.slice().forEach(f => f && f()),
+        // Runs pending setTimeout callbacks (and what they schedule), letting promises settle.
+        runTimeouts: async (rounds = 6) => {
+            for (let k = 0; k < rounds; k++) {
+                timeouts.splice(0).forEach(f => f && f());
+                await new Promise(r => setImmediate(r));
+            }
+        },
+        downloads, recorders, media,
     };
 }
 
