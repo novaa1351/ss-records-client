@@ -35,17 +35,19 @@ Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. 
 - On the parkour maps you **spawn facing the start of the course**.
 - Pressing **Esc** abandons the run. **Play** or **Reset Run** starts a new one.
 
-| Control | Action |
+| Control (default) | Action |
 | --- | --- |
-| Reset Run (default **Backspace**, rebind in Settings → Keybindings) | Back to the spawn with the timer reset, without pausing |
-| F6 | Back to the map's real start |
-| F7 | Set a practice spawn where you're standing, facing where you're looking (practice runs are never saved) |
-| F8 | Splits panel: compare against PB splits or **best segments** (your gold time for each segment) |
-| F9 | Show or hide the splits panel |
+| Reset Run (**Backspace**) | Back to the spawn with the timer reset, without pausing |
+| Real Start (**F6**) | Back to the map's real start |
+| Practice Spawn (**F7**) | Set a practice spawn where you're standing, facing where you're looking (practice runs are never saved) |
+| PB / Best Segments (**F8**) | Splits panel: compare against PB splits or **best segments** (your gold time for each segment) |
+| Show / Hide Splits (**F9**) | Show or hide the splits panel |
+
+All of these can be rebound in **Settings → the stopwatch tab** (see [Keybinds](#keybinds)).
 
 ## Public-game records
 
-In public games, a records panel appears at the top right, under the FPS/ping box. It has one row per record (**Fastest 10 killstreak**, **Fastest 20 killstreak**) and a big timer for your current life.
+In public games, a records panel appears at the top right, under the FPS/ping box. It has one row per record (**10 Killstreak**, **20 Killstreak**) and a big timer for your current life. While running, the timers count up in whole game ticks (33 ms), like the offline timer; the times saved are exact to the millisecond.
 
 - **Each life is an attempt.** The clock starts when the server says you spawned. All rows run together, and each row's time stops on that record's kill: your 10th kill stops Fastest 10, while Fastest 20 and the life timer keep going.
 - While a row is running, the middle column shows how far you are from your PB (green: still under it). A finished row shows your time vs your PB, in gold if it's a new PB. Between lives, each row shows your PB.
@@ -53,13 +55,22 @@ In public games, a records panel appears at the top right, under the FPS/ping bo
 - Every game mode counts for now. Per-mode records are planned.
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
-| Control | Action |
+| Control (default) | Action |
 | --- | --- |
-| F9 | Show or hide the panel |
+| Show / Hide Splits (**F9**) | Show or hide the panel |
 
 Hover a row to see its PB and how many lives finished it. The "reset" link (while paused) clears all killstreak records.
 
 **Is it safe to use in real matches?** In public games the script only *watches* the messages the game already sends to your browser, and only uses your own spawn, kill and death events. It doesn't change, delay or send anything, and it doesn't show anything the game doesn't already show you.
+
+## Keybinds
+
+**Settings → the stopwatch tab** (next to keyboard, controller and display) lists this client's keybinds: Reset Run, Real Start, Practice Spawn, PB / Best Segments and Show / Hide Splits.
+
+- Click a bind, then press a key or click a mouse button. **Esc** cancels; **✕** unbinds.
+- **Confirm** saves, **Cancel** throws your changes away, and **Reset to Defaults** puts them back to Backspace and F6–F9, as it does for the game's settings.
+- A key can do only one thing. Binding a key here takes it away from the game's keybindings, and binding it in the game's tab takes it from here.
+- Reset Run, Real Start and Practice Spawn work while you're playing an offline game. PB / Best Segments and Show / Hide Splits also work in the menus when they're on an F-key.
 
 ## Saved data
 
@@ -67,6 +78,7 @@ Everything is stored in your browser's localStorage for shellshock.io:
 
 - `ssoSplits:<map>`: parkour PB, best segments and attempts per map, plus the PB run's event log
 - `ssrRecord:ks10` / `ssrRecord:ks20`: PB and attempts for the public records, plus the PB life's kill log
+- `ssrKeys`: your keybinds
 - `ssrRuns:<map>` / `ssrRuns:public`: logs of the last 100 runs or lives (version, map, mode, start, each split or kill with its tick or time, ping). These are for a future verification tool.
 
 ## How it works
@@ -80,7 +92,7 @@ If a game update breaks something, that feature switches off with an `[SS Record
 
 ## Development
 
-- Tests: `node test/splits.test.js` (offline timer and splits) and `node test/records.test.js` (public records). They load the real script with stubbed browser globals and the real parkour maps (cached in `test/.maps/`), with a fake engine in place of the game's.
+- Tests: `node test/splits.test.js` (offline timer and splits), `node test/records.test.js` (public records) and `node test/keybinds.test.js` (keybinds). They load the real script with stubbed browser globals and the real parkour maps (cached in `test/.maps/`), with a fake engine in place of the game's.
 - Dev loader: `dev/ss-records-client.dev.user.js` (gitignored, because it has a local path) `@require`s the script from your project folder, so edits apply on reload. In Tampermonkey, enable *Allow access to file URLs* (chrome://extensions → Tampermonkey → Details), install the dev loader, and switch the normal script off.
 - `tools/ss-probe.user.js`: a dev-only probe that records what the engine tells the page (see the engine notes).
 

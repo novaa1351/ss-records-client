@@ -45,20 +45,20 @@ function lobby(store = {}) {
         assert(r20.state === 'running' && r20.splits.length === 0, 'Fastest 20 still running after 12 kills');
 
         // The panel: one row per record; Fastest 10 stopped at 5.000, Fastest 20 and the life timer run on.
-        L.env.setTime(7600);
+        L.env.setTime(7600);    // 6.600 after the spawn: a whole number of ticks (198)
         L.pub.render();
         let rs = L.env.rows();
-        assert(rs.length === 2 && rs[0].name === 'Fastest 10 killstreak' && rs[1].name === 'Fastest 20 killstreak', `two rows, one per record (${rs.map(r => r.name)})`);
+        assert(rs.length === 2 && rs[0].name === '10 Killstreak' && rs[1].name === '20 Killstreak', `two rows, one per record (${rs.map(r => r.name)})`);
         assert(rs[0].time === '5.000' && rs[0].tcls === 'gold' && rs[1].time === '6.600', `Fastest 10 frozen at 5.000, Fastest 20 live at 6.600 (${JSON.stringify(rs)})`);
         assert(/sso-timer[^"]*"><span class="sso-kills">12 kills<\/span>6\.600/.test(L.env.panel()), 'life timer runs on (6.600) with the kill count');
-        assert(/sso-row sso-cur[^>]*><span class="sso-n">Fastest 20/.test(L.env.panel()), 'the record still in play is highlighted');
+        assert(/sso-row sso-cur[^>]*><span class="sso-n">20 Killstreak/.test(L.env.panel()), 'the record still in play is highlighted');
 
         L.die(8000);
         assert(r20.state === 'stopped' && close(r20.time, 7000), `death ends the life: Fastest 20 stopped at 7.000 (${r20.time})`);
         L.kill(8067, 0);
         assert(L.pub.life.kills.length === 12, 'a kill after our death (posthumous) does not count');
         const lv = L.lives();
-        assert(lv.length === 1 && lv[0].kills.length === 12 && lv[0].end[1] === 'died' && close(lv[0].end[0], 7000) && lv[0].v === '3.0.0' &&
+        assert(lv.length === 1 && lv[0].kills.length === 12 && lv[0].end[1] === 'died' && close(lv[0].end[0], 7000) && lv[0].v === L.env.win.__ssr.VERSION &&
             lv[0].mode === 0 && lv[0].mapIdx === 3 && lv[0].clock === 'receipt', 'life log: 12 kills, died at 7.000, version, mode, map, clock');
         assert(lv[0].kills[0][0] === 500 && lv[0].kills[0][1] === 1, 'each kill logged with its time and the server streak');
 

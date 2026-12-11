@@ -293,3 +293,21 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
   in-play tick, which is t = 0. The fake engine in the tests now models both cases.
 - The offline panel was placed while the pause menu had moved the leaderboard; it now takes the
   leaderboard's spot (`#playerList` made invisible) and is only measured while not paused.
+
+## Settings popup (for the keybinds tab, v3.1.0)
+
+- home.js's settings component has **three hard-coded tabs** (`#keyboard_button` / `#touch_button`,
+  `#controller_button`, `#misc_button`, classes `ss_bigtab bevel_blue … selected`) over
+  `#popupInnards`, whose sections are `#settings_keyboard`, `#settings_controller`, … with class
+  `settings-tab-hidden` when not shown. Tabs aren't data-driven, so ours is a DOM addition: a button
+  cloned from `#controller_button`'s classes and a `#settings_ssr` section; CSS hides the game's
+  sections while `#popupInnards.ssr-open`. The popup stays in the DOM when closed (we check visibility).
+  **`popupInnards` is not a unique id** across popups.
+- Binder (`settings-control-binder`): `<input class="ss_keybind clickme text_blue8">`, placeholder
+  `loc.press_key`; first mousedown starts capturing, a second mousedown binds `MOUSE n`, keyup binds
+  `{code: e.code, label: extern.keyToLabel(e.key)}` except Escape/Tab/Enter; wheel binds WHEEL UP/DOWN;
+  focusout cancels. Unbound = `null` (shown with `ss_keybind_undefined`). `onControlCaptured` unbinds
+  the same code elsewhere in that one list.
+- Buttons: Cancel → `applyOriginalSettings()` (restores the deep clone); Confirm →
+  `extern.applyUiSettings(settingsUi, originalSettings)`; Reset to Defaults → `extern.resetSettings()`,
+  which clears the stored settings at once.

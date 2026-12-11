@@ -28,7 +28,7 @@ async function mapJson(name) {
 }
 
 // Loads the script. `search` is the page's query string; `map` the offline map's JSON.
-function load({ search = '', store = {}, map = '' } = {}) {
+function load({ search = '', store = {}, map = '', globals = {} } = {}) {
     class Storage { getItem(k) { return k in store ? store[k] : null; } setItem(k, v) { store[k] = String(v); } removeItem(k) { delete store[k]; } }
     const localStorage = new Storage();
     const elements = {};
@@ -58,7 +58,9 @@ function load({ search = '', store = {}, map = '' } = {}) {
         emit(data) { for (const f of this.ls) f({ data }); }
     }
 
+    const intervals = [];
     const win = {
+        ...globals,
         localStorage, document, location: { search, pathname: '/', assign() {} },
         addEventListener: (t, f) => (listeners[t] ??= []).push(f), confirm: () => true,
         FinalizationRegistry, Worker, HTMLCanvasElement, innerWidth: 1920, innerHeight: 1080,
@@ -68,7 +70,8 @@ function load({ search = '', store = {}, map = '' } = {}) {
         window: win, document, localStorage, Storage, location: win.location, performance,
         FinalizationRegistry, HTMLCanvasElement, XMLHttpRequest: class {},
         fetch: () => Promise.resolve({ text: () => Promise.resolve(map), arrayBuffer: () => Promise.resolve(new ArrayBuffer(3)), json: () => Promise.resolve(JSON.parse(map || '{}')) }),
-        setInterval: () => 0, setTimeout: () => 0, clearTimeout() {}, clearInterval() {},
+        setInterval: f => intervals.push(f), setTimeout: () => 0, clearTimeout() {}, clearInterval: id => { intervals[id - 1] = null; },
+        extern: globals.extern, vueData: globals.vueData, BAWK: { play() {} },
         console: { log() {}, warn: (...a) => warnings.push(a.join(' ')), error: console.error }, confirm: () => true, innerWidth: 1920,
     };
     const warnings = [];
@@ -82,6 +85,8 @@ function load({ search = '', store = {}, map = '' } = {}) {
     return {
         win, store, elements, document, fire, rows, sob, panel, warnings, workers, FinalizationRegistry,
         time: () => now, setTime: t => { now = t; },
+        // Runs every setInterval callback once (the script polls for the game's UI).
+        runIntervals: () => intervals.slice().forEach(f => f && f()),
     };
 }
 

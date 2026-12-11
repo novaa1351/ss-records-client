@@ -65,7 +65,7 @@ const saved = (t, k = 'ssoSplits:parkour1') => JSON.parse(t.store[k]);
         assert(eng.ticks === g.ran && eng.resyncs === 0, `every tick ran in our steps (${eng.ticks}/${g.ran}, resyncs ${eng.resyncs})`);
         const runs = JSON.parse(store['ssrRuns:parkour1']);
         const lg = runs[runs.length - 1];
-        assert(lg.result === 'finished' && lg.splits.length === 9 && lg.v === '3.0.0' && lg.ticks === r.ticks && lg.start.pos[2] === 2.5,
+        assert(lg.result === 'finished' && lg.splits.length === 9 && lg.v === env.win.__ssr.VERSION && lg.ticks === r.ticks && lg.start.pos[2] === 2.5,
             'run log saved (version, start, 9 splits, ticks)');
         assert(close(lg.splits[0][1], 15) && close(lg.splits[0][2], 500), 'log has the split tick (15) and time');
         assert(saved(t).pbLog && saved(t).pbLog.result === 'finished', 'PB run log kept with the PB');
@@ -193,7 +193,9 @@ const saved = (t, k = 'ssoSplits:parkour1') => JSON.parse(t.store[k]);
         play(t);
         g.mover = [[5.5, 3, 3.5]]; frames(env, g, 50);
         env.fire('keydown', { key: 'F7', code: 'F7' });
+        assert(!pk.practice, 'Practice Spawn needs the mouse captured (playing)');
         env.document.pointerLockElement = {};
+        env.fire('keydown', { key: 'F7', code: 'F7' });
         env.fire('keydown', { code: 'Backspace' });
         const rp = run(t, [[[[7.5, 3, 6.5], [6.5, 7.05, 7.5], [6.5, 9.74, 7.5]], 0.1]], 0.1, { respawn: false });
         assert(rp.practice && rp.splits[0] === null && rp.splits[1] !== null && rp.state === 'finished', 'practice run skips coin 1, records Neo');

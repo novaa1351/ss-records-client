@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records Client
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      3.0.0
+// @version      3.1.0
 // @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
 // @match        https://shellshock.io/*
 // @match        https://shellgame.me/*
@@ -50,16 +50,16 @@
  * later verification tool. If a game update breaks a hook, that feature is switched off
  * with an "[SS Records]" console warning and everything else keeps working.
  *
- * Controls
- *   Offline:  Reset Run (Settings → Keybindings, default Backspace) · F6 real start ·
- *             F7 practice spawn here · F8 PB / best segments · F9 show / hide panel
- *   Public:   F9 show / hide panel
+ * Controls (rebind them in Settings → the stopwatch tab)
+ *   Offline:  Reset Run (Backspace) · Real Start (F6) · Practice Spawn here (F7) ·
+ *             PB / Best Segments (F8) · Show / Hide Splits (F9)
+ *   Public:   Show / Hide Splits (F9)
  */
 
 (() => {
     'use strict';
 
-    const VERSION = '3.0.0';
+    const VERSION = '3.1.0';
     const TAG = '[SS Records]';
     const log = (...a) => console.log(TAG, ...a);
     const warned = new Set();
@@ -70,7 +70,8 @@
     const PREF_ENABLED = 'ssoEnabled';
     const PREF_SPLITS = 'ssoShowSplits';
     const PREF_BEST_VIEW = 'ssoBestView';
-    const PREF_RESET_KEY = 'ssoResetKey';
+    const PREF_RESET_KEY = 'ssoResetKey';   // the v2 / v3.0 reset key; migrated into PREF_KEYS
+    const PREF_KEYS = 'ssrKeys';            // this client's keybinds: { actionId: {code, label} | null }
     const STORE_PREFIX = 'ssoSplits:';      // parkour PB / golds, per map file
     const REC_PREFIX = 'ssrRecord:';        // public PB / golds, per record id
     const RUNS_PREFIX = 'ssrRuns:';         // recent run logs, per map file / 'public'
@@ -79,10 +80,18 @@
     const SETTING_ID = 'ssoOffline';
     const SETTING_LOC = 'sso_settings_offline';
     const SETTING_LABEL = 'Offline private games';
-    const RESET_ID = 'ssoReset';
-    const RESET_LOC = 'sso_keybind_reset';
-    const RESET_LABEL = 'Reset Run';
-    const DEFAULT_RESET_KEY = { code: 'Backspace', label: 'BACKSPACE' };
+    const RESET_ID = 'ssoReset';            // v3.0's row in the game's Keybindings list (removed now)
+
+    // This client's keybinds (Settings → the stopwatch tab). `code` is KeyboardEvent.code or
+    // "MOUSE n". `play`: only while playing (mouse captured); the others also work in the
+    // menus when bound to an F-key.
+    const ACTIONS = [
+        { id: 'reset', label: 'Reset Run', def: { code: 'Backspace', label: 'BACKSPACE' }, play: true },
+        { id: 'home', label: 'Real Start', def: { code: 'F6', label: 'F6' }, play: true },
+        { id: 'practice', label: 'Practice Spawn', def: { code: 'F7', label: 'F7' }, play: true },
+        { id: 'bestView', label: 'PB / Best Segments', def: { code: 'F8', label: 'F8' } },
+        { id: 'panel', label: 'Show / Hide Splits', def: { code: 'F9', label: 'F9' } },
+    ];
 
     const TICK_MS = 1000 / 30;            // engine physics step
     const EGG = { half: 0.25, height: 0.6 }; // egg hitbox: 0.5 wide, 0.6 tall, from the feet
@@ -131,11 +140,12 @@
         },
     };
 
-    // Public-lobby records. `kills`: the life's Nth kill finishes it; every kill is a split.
+    // Public-lobby records, one panel row each (`label`). `kills`: the life's Nth kill sets
+    // the time.
     // `modes`: null = every game mode, or a list of gameType numbers (hud.game.gameType).
     const RECORDS = [
-        { id: 'ks10', name: 'Fastest 10 killstreak', type: 'killstreak', kills: 10, modes: null },
-        { id: 'ks20', name: 'Fastest 20 killstreak', type: 'killstreak', kills: 20, modes: null },
+        { id: 'ks10', name: 'Fastest 10 killstreak', label: '10 Killstreak', type: 'killstreak', kills: 10, modes: null },
+        { id: 'ks20', name: 'Fastest 20 killstreak', label: '20 Killstreak', type: 'killstreak', kills: 20, modes: null },
     ];
 
     // Where a public-lobby timestamp comes from. Swappable: one entry per source.
@@ -251,12 +261,52 @@
         saveJSON(RUNS_PREFIX + key, list);
     }
 
-    // { code, label } or null when unbound.
-    function resetKey() {
-        try {
-            const v = localStorage.getItem(PREF_RESET_KEY);
-            return v === null ? DEFAULT_RESET_KEY : JSON.parse(v);
-        } catch { return DEFAULT_RESET_KEY; }
+    // ---------------------------------------------------------------- keybinds
+
+    const defaultBinds = () => Object.fromEntries(ACTIONS.map(a => [a.id, { ...a.def }]));
+
+    // The saved binds (read fresh each time, so another tab's change applies at once).
+    // A missing action gets its default; v3.0's reset key carries over.
+    function savedBinds() {
+        const saved = loadJSON(PREF_KEYS, null);
+        const b = defaultBinds();
+        if (saved && typeof saved === 'object') {
+            for (const a of ACTIONS) if (a.id in saved) b[a.id] = saved[a.id];
+        } else {
+            const old = loadJSON(PREF_RESET_KEY, undefined);
+            if (old !== undefined) b.reset = old;
+        }
+        return b;
+    }
+    const saveBinds = b => saveJSON(PREF_KEYS, b);
+    const bindLabel = id => { const b = savedBinds()[id]; return b ? b.label : 'unbound'; };
+
+    // The action bound to `code` ("KeyR", "F7", "MOUSE 4" …), if any may fire now.
+    function actionFor(code) {
+        const b = savedBinds();
+        const a = ACTIONS.find(x => b[x.id] && b[x.id].code === code);
+        if (!a || typing()) return null;
+        if (document.pointerLockElement) return a.id;
+        return !a.play && /^F\d+$/.test(code) ? a.id : null;
+    }
+
+    // A key belongs to one action, like in the game's own binder: binding it here takes it
+    // away from our other actions and from the game's keyboard binds (`gameList`).
+    function assignBind(draft, gameList, id, value) {
+        if (value) {
+            for (const a of ACTIONS) if (a.id !== id && draft[a.id] && draft[a.id].code === value.code) draft[a.id] = null;
+            for (const e of gameList || []) if (e.value && e.value.code === value.code) e.value = null;
+        }
+        draft[id] = value;
+    }
+    // …and a key the game binds afterwards is taken from us. Returns whether anything changed.
+    function dropGameConflicts(draft, gameList) {
+        let changed = false;
+        for (const a of ACTIONS) {
+            const v = draft[a.id];
+            if (v && (gameList || []).some(e => e.value && e.value.code === v.code)) { draft[a.id] = null; changed = true; }
+        }
+        return changed;
     }
 
     const typing = () => {
@@ -446,19 +496,15 @@
             const ensure = () => {
                 const loc = vueData.loc;
                 if (loc && loc[SETTING_LOC] !== SETTING_LABEL) loc[SETTING_LOC] = SETTING_LABEL;
-                if (loc && loc[RESET_LOC] !== RESET_LABEL) loc[RESET_LOC] = RESET_LABEL;
                 const ui = vueData.settingsUi;
                 const misc = ui && ui.togglers && ui.togglers.misc;
                 if (misc && !misc.some(e => e.id === SETTING_ID)) {
                     misc.push({ id: SETTING_ID, locKey: SETTING_LOC, value: pref(PREF_ENABLED, true) });
                 }
-                // Settings → Keybindings renders controls.keyboard.game; capturing a key
-                // there unbinds it from anything else. The engine ignores actions it
-                // doesn't know, so the offline page handles this one.
+                // v3.0 put Reset Run in the game's Keybindings list; it lives on our own tab now.
                 const keys = ui && ui.controls && ui.controls.keyboard && ui.controls.keyboard.game;
-                if (keys && !keys.some(e => e.id === RESET_ID)) {
-                    keys.push({ id: RESET_ID, side: 'left', locKey: RESET_LOC, value: resetKey() });
-                }
+                const old = keys ? keys.findIndex(e => e.id === RESET_ID) : -1;
+                if (old >= 0) keys.splice(old, 1);
             };
             ensure();
             // settingsUi is replaced on Cancel and loc on language change – keep re-adding.
@@ -470,13 +516,201 @@
                     const entry = settingsUi && settingsUi.togglers && settingsUi.togglers.misc &&
                         settingsUi.togglers.misc.find(e => e.id === SETTING_ID);
                     if (entry) setPref(PREF_ENABLED, !!entry.value);
-                    const key = settingsUi && settingsUi.controls && settingsUi.controls.keyboard &&
-                        settingsUi.controls.keyboard.game.find(e => e.id === RESET_ID);
-                    if (key) localStorage.setItem(PREF_RESET_KEY, JSON.stringify(key.value || null));
+                    if (bindTab.draft) saveBinds(bindTab.draft);   // Confirm saves our keybinds tab too
                 } catch (e) { warn('applyUi', 'could not read our settings', e); }
                 return origApply.apply(this, arguments);
             };
         });
+    }
+
+    // ------------------------------------------------- settings: keybinds tab
+
+    // A fourth tab in the game's Settings popup (stopwatch icon) with this client's
+    // keybinds. The game's tabs are fixed in its template, so ours is added to the popup's
+    // page elements, with the game's own classes. Changes are a draft until Confirm
+    // (extern.applyUiSettings, wrapped above); Cancel drops them; Reset to Defaults resets
+    // them at once, as the game does with its own settings.
+    const bindTab = {
+        draft: null,        // binds being edited while the popup is open
+        capturing: null,    // action id waiting for a key
+        open: false,        // our tab is showing
+    };
+    const TAB_CSS = `
+        #popupInnards:not(.ssr-open) > #settings_ssr { display: none !important; }
+        #popupInnards.ssr-open > :not(#settings_ssr) { display: none !important; }
+        #settings_ssr .ssr-list { display: flex; flex-direction: column; }
+        #settings_ssr .settings-binding { display: flex; align-items: center; gap: .5em; }
+        #settings_ssr .ssr-clear { cursor: pointer; opacity: .55; font-weight: 800; padding: 0 .3em; }
+        #settings_ssr .ssr-clear:hover { opacity: 1; }
+        #settings_ssr .ssr-help { font-size: .9em; line-height: 1.4; }
+        #settings_ssr .ssr-help p { margin: 0 0 .7em; }
+        #ssr_button svg { height: 2.1em; width: auto; color: #fff; }
+    `;
+    const STOPWATCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.6M9.5 2.6h5M12 2.6v3.3M18.6 6.4l1.6-1.6"/></svg>';
+
+    function installKeybindTab() {
+        const gameList = () => { try { return vueData.settingsUi.controls.keyboard.game; } catch { return null; } };
+        const sound = n => { try { BAWK.play(n); } catch {} };
+        const shown = el => !!el && el.getClientRects().length > 0;
+        // Other popups reuse the id popupInnards: always go through our own button.
+        const innards = btn => btn && btn.parentElement && btn.parentElement.parentElement &&
+            btn.parentElement.parentElement.querySelector('#popupInnards');
+        let styled = null;   // the game's selected tab, restyled while ours shows: [el, saved inline style]
+
+        function openTab() {
+            const btn = document.getElementById('ssr_button'), inn = innards(btn);
+            if (!btn || !inn) return;
+            bindTab.open = true;
+            inn.classList.add('ssr-open');
+            btn.classList.add('selected');
+            // The game's own selected tab keeps its class (Vue owns it): make it look unselected.
+            const row = btn.parentElement;
+            const sel = [...row.children].find(b => b !== btn && b.classList.contains('selected'));
+            const plain = [...row.children].find(b => b !== btn && !b.classList.contains('selected'));
+            if (sel && plain && !styled) {
+                const cs = getComputedStyle(plain);
+                styled = [sel, sel.getAttribute('style')];
+                for (const k of ['background-color', 'background-image', 'border-color', 'box-shadow', 'color']) sel.style.setProperty(k, cs.getPropertyValue(k));
+            }
+            sound('ui_toggletab');
+        }
+        function closeTab() {
+            bindTab.open = false;
+            const btn = document.getElementById('ssr_button'), inn = innards(btn);
+            if (inn) inn.classList.remove('ssr-open');
+            if (btn) btn.classList.remove('selected');
+            if (styled) {
+                const [el, st] = styled;
+                if (st === null) el.removeAttribute('style'); else el.setAttribute('style', st);
+                styled = null;
+            }
+        }
+
+        function renderRows() {
+            const list = document.querySelector('#settings_ssr .ssr-list');
+            if (!list || !bindTab.draft) return;
+            const pressKey = (window.vueData && vueData.loc && vueData.loc.press_key) || 'Press a key';
+            list.innerHTML = '';
+            for (const a of ACTIONS) {
+                const v = bindTab.draft[a.id], capturing = bindTab.capturing === a.id;
+                const row = document.createElement('div');
+                row.className = 'settings-binding settings-binding-left';
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.readOnly = true;
+                input.className = 'ss_keybind clickme text_blue8' + (v || capturing ? '' : ' ss_keybind_undefined');
+                input.value = capturing ? '' : v ? v.label : '';
+                input.placeholder = capturing ? pressKey : '';
+                input.dataset.action = a.id;
+                const label = document.createElement('div');
+                label.className = 'label';
+                label.textContent = a.label;
+                const clear = document.createElement('span');
+                clear.className = 'ssr-clear';
+                clear.title = 'Unbind';
+                clear.textContent = '✕';
+                clear.addEventListener('click', () => { assignBind(bindTab.draft, gameList(), a.id, null); sound('ui_onchange'); renderRows(); });
+                row.append(input, label, clear);
+                list.appendChild(row);
+
+                // Like the game's binder: click to start, then a key (on release) or a mouse
+                // button; Esc / Tab / Enter cancel.
+                const capture = value => {
+                    bindTab.capturing = null;
+                    assignBind(bindTab.draft, gameList(), a.id, value);
+                    sound('ui_onchange');
+                    renderRows();
+                };
+                input.addEventListener('mousedown', e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (bindTab.capturing === a.id) { capture({ code: 'MOUSE ' + e.button, label: 'MOUSE ' + e.button }); return; }
+                    bindTab.capturing = a.id;
+                    renderRows();
+                    const again = document.querySelector(`#settings_ssr input[data-action="${a.id}"]`);
+                    if (again) again.focus();
+                });
+                input.addEventListener('contextmenu', e => e.preventDefault());
+                input.addEventListener('keydown', e => { e.preventDefault(); e.stopPropagation(); });
+                input.addEventListener('keyup', e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (bindTab.capturing !== a.id) return;
+                    if (['Escape', 'Tab', 'Enter'].includes(e.key)) { bindTab.capturing = null; renderRows(); return; }
+                    let label = e.key;
+                    try { label = extern.keyToLabel(e.key); } catch { label = String(e.key).toUpperCase(); }
+                    capture({ code: e.code, label });
+                });
+                input.addEventListener('blur', () => {
+                    if (bindTab.capturing !== a.id) return;
+                    setTimeout(() => { if (bindTab.capturing === a.id) { bindTab.capturing = null; renderRows(); } }, 0);
+                });
+            }
+        }
+
+        function inject(ctrl) {
+            addStyle('ssrTabStyle', TAB_CSS);
+            const row = ctrl.parentElement, popup = row && row.parentElement;
+            const inn = popup && popup.querySelector('#popupInnards');
+            if (!inn) { warn('tab', 'settings layout not recognised – keybinds tab not added'); return; }
+            if (!document.getElementById('ssr_button')) {
+                const btn = document.createElement('button');
+                btn.id = 'ssr_button';
+                btn.type = 'button';
+                btn.title = 'SS Records Client';
+                btn.className = ctrl.className.replace(/\bselected\b/g, ' ').trim();
+                btn.innerHTML = STOPWATCH_SVG;
+                btn.addEventListener('click', e => { e.preventDefault(); if (!bindTab.open) openTab(); });
+                row.appendChild(btn);
+                row.style.gridTemplateColumns = `repeat(${row.children.length}, minmax(0, 1fr))`;
+            }
+            for (const b of row.children) {
+                if (b.id === 'ssr_button' || b.__ssr) continue;
+                b.__ssr = true;
+                b.addEventListener('click', closeTab, true);
+            }
+            if (!document.getElementById('settings_ssr')) {
+                const sec = document.createElement('div');
+                sec.id = 'settings_ssr';
+                sec.className = 'settings-section settings-columns';
+                sec.innerHTML =
+                    '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div></div>' +
+                    '<div class="f_col ssr-help text_blue8">' +
+                    '<p><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play.</p>' +
+                    '<p><b>PB / Best Segments</b> and <b>Show / Hide Splits</b> work offline and in public games, and in the menus too when bound to an F-key.</p>' +
+                    '<p>A key can only do one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>';
+                inn.appendChild(sec);
+                renderRows();
+            }
+            const reset = popup.querySelector('.btn_yolk');
+            if (reset && !reset.__ssr) {
+                reset.__ssr = true;
+                reset.addEventListener('click', () => {
+                    bindTab.capturing = null;
+                    bindTab.draft = defaultBinds();
+                    saveBinds(bindTab.draft);
+                    renderRows();
+                }, true);
+            }
+        }
+
+        setInterval(() => {
+            const ctrl = document.getElementById('controller_button');
+            if (!shown(ctrl)) {
+                // Closed (Confirm already saved through applyUiSettings; Cancel drops the draft).
+                if (bindTab.draft) { bindTab.draft = null; bindTab.capturing = null; closeTab(); }
+                return;
+            }
+            if (!bindTab.draft) {
+                bindTab.draft = savedBinds();
+                dropGameConflicts(bindTab.draft, gameList());
+                renderRows();
+            }
+            if (!document.getElementById('ssr_button') || !document.getElementById('settings_ssr')) inject(ctrl);
+            // The game's binder took a key one of ours had: ours lets go of it.
+            if (bindTab.capturing === null && dropGameConflicts(bindTab.draft, gameList())) renderRows();
+        }, 200);
     }
 
     // ---------------------------------------------------------------- home page
@@ -943,8 +1177,8 @@
                 renderPanel({
                     sp: this.sp,
                     title: this.mapName,
-                    practice: r && r.practice ? 'PRACTICE – F6 for real start' : (this.practice ? 'Practice spawn set – Reset Run to use it' : ''),
-                    hint: `F8 ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · F9 hide`,
+                    practice: r && r.practice ? `PRACTICE – ${bindLabel('home')} for real start` : (this.practice ? `Practice spawn set – ${bindLabel('reset')} to use it` : ''),
+                    hint: `${bindLabel('bestView')} ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · ${bindLabel('panel')} hide`,
                     resetLabel: "Reset this map's splits",
                     onReset: () => { if (confirm(`Reset PB, best segments and attempts for ${this.mapName}?`)) this.resetSplits(); },
                     place: el => {
@@ -961,7 +1195,7 @@
                 });
             },
         };
-        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows };
+        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows, savedBinds };
 
         // Draw 00:00.000 and the splits as soon as the game screen exists, and keep the panel
         // in place between runs (during a run it redraws every tick).
@@ -981,46 +1215,36 @@
             extern.leaveGame = () => location.assign(location.pathname);
         });
 
-        // The reset key (Settings → Keybindings → Reset Run) works mid-run, while the
-        // mouse is captured; a mouse button can be bound too ("MOUSE n").
-        const tryReset = code => {
-            const rk = resetKey();
-            if (!rk || rk.code !== code || !document.pointerLockElement) return false;
-            if (pk.restart()) toast(pk.practice ? 'Run restarted (practice spawn)' : 'Run restarted');
-            return true;
-        };
-        window.addEventListener('mousedown', e => {
-            if (tryReset('MOUSE ' + e.button)) { e.preventDefault(); e.stopPropagation(); }
-        }, true);
-
-        window.addEventListener('keydown', e => {
-            if (e.repeat || typing()) return;
-            if (tryReset(e.code)) { e.preventDefault(); e.stopPropagation(); return; }
-            if (!['F6', 'F7', 'F8', 'F9'].includes(e.key)) return;
+        // Our keybinds (Settings → the stopwatch tab); mouse buttons count too ("MOUSE n").
+        const onBind = (code, e) => {
+            const id = actionFor(code);
+            if (!id) return;
             e.preventDefault();
             e.stopPropagation();
-            if (e.key === 'F9') {
+            if (id === 'panel') {
                 setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
                 pk.render();
                 return;
             }
-            if (e.key === 'F8') {
+            if (id === 'bestView') {
                 setPref(PREF_BEST_VIEW, !pref(PREF_BEST_VIEW, false));
                 pk.render();
                 toast(pref(PREF_BEST_VIEW, false) ? 'Splits: best segments' : 'Splits: PB');
                 return;
             }
             if (!eng.game) { toast('The run timer is off (engine hook not found)'); return; }
-            if (e.key === 'F7') {
+            if (id === 'reset') {
+                if (pk.restart()) toast(pk.practice ? 'Run restarted (practice spawn)' : 'Run restarted');
+            } else if (id === 'practice') {
                 if (!pk.setPractice()) { toast('Click Play first'); return; }
-                const rk = resetKey();
-                toast(`Practice spawn set here – ${rk ? rk.label : 'Reset Run'} to use it, F6 for the real start`);
+                toast(`Practice spawn set here – ${bindLabel('reset')} to use it, ${bindLabel('home')} for the real start`);
                 pk.render();
-                return;
+            } else if (id === 'home') {
+                if (pk.goHome()) toast('Back to the real start');
             }
-            // F6: back to the map's real start.
-            if (pk.goHome()) toast('Back to the real start');
-        }, true);
+        };
+        window.addEventListener('mousedown', e => onBind('MOUSE ' + e.button, e), true);
+        window.addEventListener('keydown', e => { if (!e.repeat) onBind(e.code, e); }, true);
 
         log(`v${VERSION} offline map: ${file}`);
     }
@@ -1145,7 +1369,9 @@
                 this.place(el);
 
                 const life = this.life, alive = !!life && !life.end;
-                const lifeTime = !life ? 0 : alive ? clock.now() - life.spawnT : life.end[0];
+                // While running, the clock counts up in whole game ticks (33.3 ms) like the
+                // offline timer; recorded times stay exact.
+                const lifeTime = !life ? 0 : alive ? Math.floor((clock.now() - life.spawnT) / TICK_MS + 1e-9) * TICK_MS : life.end[0];
                 let rows = '';
                 for (const rec of this.recs) {
                     const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
@@ -1163,7 +1389,7 @@
                         time = pb !== null ? fmtSplit(pb) : '-';
                         tcls = 'sso-pb';
                     }
-                    rows += `<div class="sso-row${row}" title="PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives"><span class="sso-n">${esc(rec.def.name)}</span>` +
+                    rows += `<div class="sso-row${row}" title="PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives"><span class="sso-n">${esc(rec.def.label || rec.def.name)}</span>` +
                         `<span class="sso-d ${dcls}">${delta}</span><span class="sso-t ${tcls}">${time}</span></div>`;
                 }
                 const kills = life ? life.kills.length : 0;
@@ -1172,7 +1398,7 @@
                     `<div class="sso-head"><span class="sso-title">Killstreak records</span><span class="sso-att">${att}</span></div>` +
                     rows +
                     `<div class="sso-timer${life && !alive ? ' sso-ended' : ''}"><span class="sso-kills">${life ? `${kills} kill${kills === 1 ? '' : 's'}` : ''}</span>${fmtSplit(lifeTime)}</div>` +
-                    `<div class="sso-foot sso-small"><span>F9 hide · ${att} li${att === 1 ? 'fe' : 'ves'}</span>` +
+                    `<div class="sso-foot sso-small"><span>${esc(bindLabel('panel'))} hide · ${att} li${att === 1 ? 'fe' : 'ves'}</span>` +
                     `<span class="sso-reset" title="Reset all killstreak records">reset</span></div>`;
             },
 
@@ -1215,16 +1441,18 @@
         setTimeout(() => { if (!watching) warn('noworker2', 'engine worker not seen – public records are off'); }, 60000);
 
         // Live timer.
-        setInterval(() => { if (pub.active || document.getElementById('ssoSplits')) pub.render(); }, 100);
+        setInterval(() => { if (pub.active || document.getElementById('ssoSplits')) pub.render(); }, TICK_MS);
 
-        // F9: show / hide the panel.
-        window.addEventListener('keydown', e => {
-            if (!pub.visible() || e.repeat || typing() || e.key !== 'F9') return;
+        // Show / hide the panel (our keybind, F9 by default).
+        const onBind = (code, e) => {
+            if (!pub.visible() || actionFor(code) !== 'panel') return;
             e.preventDefault();
             e.stopPropagation();
             setPref(PREF_SPLITS, !pref(PREF_SPLITS, true));
             pub.render();
-        }, true);
+        };
+        window.addEventListener('keydown', e => { if (!e.repeat) onBind(e.code, e); }, true);
+        window.addEventListener('mousedown', e => onBind('MOUSE ' + e.button, e), true);
         return pub;
     }
 
@@ -1324,11 +1552,12 @@
     // ------------------------------------------------------------------- start
 
     installSettingsToggle();
+    installKeybindTab();
     if (IS_OFFLINE_PAGE) {
         offlinePage();
     } else {
         homePage();
         const pub = publicRecords();
-        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline };
+        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab };
     }
 })();
