@@ -1493,24 +1493,29 @@
     // first) and World Records: every record from records.json as a card with holder,
     // time (or streak), game version, your PB, and a Track box for the public panel.
     const WR_CSS = `
+        /* The profile box has a fixed height: lay it out as a column so World Records can
+           take the rest of it and scroll inside (like the game's own touch layout). */
+        .profile-page-content.ssr-tabs { display: flex; flex-direction: column; }
+        .profile-page-content.ssr-tabs > * { flex: none; }
         .ssr-proftabs { display: flex; gap: .6em; padding: 1em 1.5em 0; }
         .ssr-proftabs .ss_button { margin: 0; min-width: 10em; }
         .profile-page-content.ssr-wr-open .profile-stat-wrap { display: none !important; }
         .profile-page-content:not(.ssr-wr-open) #ssr_wr { display: none !important; }
-        #ssr_wr { padding: 1em 1.5em 1.5em; }
+        .profile-page-content.ssr-tabs > #ssr_wr { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; margin: 1em 1em 1em 1.5em; padding-right: .6em; }
         #ssr_wr .ssr-wr-cat + .ssr-wr-cat { margin-top: 1.4em; }
         #ssr_wr .ssr-wr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(16em, 1fr)); gap: .8em; margin-top: .6em; }
         #ssr_wr .ssr-wr-card { padding: .8em 1em .9em; }
-        #ssr_wr .ssr-wr-head { display: flex; justify-content: space-between; align-items: center; gap: .6em; margin-bottom: .55em; }
+        #ssr_wr .ssr-wr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .6em; margin-bottom: .55em; }
         #ssr_wr .ssr-wr-name { font-weight: 800; font-size: 1.05em; line-height: 1.2; }
-        #ssr_wr .ssr-wr-head .ss_checkbox { flex: none; margin: 0; }
-        #ssr_wr dl { display: grid; grid-template-columns: auto 1fr; gap: .25em .8em; margin: 0; }
-        #ssr_wr dt { opacity: .8; }
-        #ssr_wr dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
-        #ssr_wr .ssr-wr-pb { border-top: 1px solid rgba(255, 255, 255, .25); padding-top: .35em; margin-top: .15em; }
+        #ssr_wr .ssr-wr-head .ss_checkbox { flex: none; margin: 0; min-height: 1.9em; line-height: 1.9em; color: #fff; font-weight: 700; }
+        #ssr_wr .ssr-wr-head .ss_checkbox input[disabled] ~ .checkmark { background-color: rgba(255, 255, 255, .35); }
+        #ssr_wr .ssr-wr-soon { opacity: .6; cursor: not-allowed; }
+        #ssr_wr .ssr-wr-row { display: flex; justify-content: space-between; align-items: baseline; gap: .8em; padding: .12em 0; }
+        #ssr_wr .ssr-wr-row > span { opacity: .8; }
+        #ssr_wr .ssr-wr-row > b { font-weight: 700; text-align: right; overflow-wrap: anywhere; }
+        #ssr_wr .ssr-wr-pb { border-top: 1px solid rgba(255, 255, 255, .3); margin-top: .3em; padding-top: .4em; }
         #ssr_wr .ssr-wr-beat { color: #ffd34d; }
-        #ssr_wr .ssr-wr-soon { opacity: .45; cursor: not-allowed; }
-        #ssr_wr .ssr-wr-foot { margin-top: 1.2em; font-size: .85em; opacity: .75; }
+        #ssr_wr .ssr-wr-foot { margin: 1.2em 0 0; font-size: .85em; opacity: .75; }
     `;
 
     function installRecordsTab() {
@@ -1531,7 +1536,11 @@
                 const on = b.dataset.tab === tab;
                 b.className = `ss_button btn_md font-800 ${on ? 'btn_yolk bevel_yolk' : 'btn_blue bevel_blue'}`;
             }
-            if (tab === 'wr') render();
+            if (tab === 'wr') {
+                render();
+                const sec = document.getElementById('ssr_wr');
+                if (sec) sec.scrollTop = 0;
+            }
         }
 
         function render() {
@@ -1558,10 +1567,10 @@
                     html +=
                         `<div class="ssr-wr-card bg_blue3 roundme_lg text_white">` +
                         `<div class="ssr-wr-head"><span class="ssr-wr-name">${esc(def.name)}</span>${track}</div>` +
-                        `<dl><dt>Holder</dt><dd>${esc(def.holder ?? 'N/A')}</dd>` +
-                        `<dt>${UNIT_LABEL[def.unit]}</dt><dd>${esc(show(wr, 'N/A'))}</dd>` +
-                        `<dt>Version</dt><dd>${esc(def.version ?? 'N/A')}</dd>` +
-                        `<dt class="ssr-wr-pb">PB</dt><dd class="ssr-wr-pb${beat ? ' ssr-wr-beat' : ''}"${beat ? ' title="Better than the world record!"' : ''}>${esc(show(pb, '-'))}</dd></dl></div>`;
+                        `<div class="ssr-wr-row"><span>Holder</span><b>${esc(def.holder ?? 'N/A')}</b></div>` +
+                        `<div class="ssr-wr-row"><span>${UNIT_LABEL[def.unit]}</span><b>${esc(show(wr, 'N/A'))}</b></div>` +
+                        `<div class="ssr-wr-row"><span>Version</span><b>${esc(def.version ?? 'N/A')}</b></div>` +
+                        `<div class="ssr-wr-row ssr-wr-pb"><span>PB</span><b${beat ? ' class="ssr-wr-beat" title="Better than the world record!"' : ''}>${esc(show(pb, '-'))}</b></div></div>`;
                 }
                 html += '</div></section>';
             }
@@ -1574,6 +1583,7 @@
             addStyle('ssrWrStyle', WR_CSS);
             const stats = pg.querySelector('.profile-stat-wrap');
             if (!stats) { warn('wr', 'profile layout not recognised – World Records tab not added'); return false; }
+            pg.classList.add('ssr-tabs');
             if (!pg.querySelector('.ssr-proftabs')) {
                 const bar = document.createElement('div');
                 bar.className = 'ssr-proftabs';
