@@ -815,6 +815,12 @@
         #ssoSplits .sso-practice { padding: 3px 10px; background: #5a3d00; color: #ffd27a; font-size: 12px; }
         #ssoSplits .sso-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 80px; padding: 3px 10px; border-top: 1px solid #1f1f1f; }
         #ssoSplits .sso-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        /* Public panel: record names are long, so show them in full: a wider panel, a
+           smaller font, wrapping onto a second line if needed, and the vs-PB column only
+           as wide as what's in it. */
+        #ssoSplits.sso-public { width: 320px; }
+        #ssoSplits.sso-public .sso-row { grid-template-columns: minmax(0, 1fr) auto 70px; column-gap: 8px; align-items: center; }
+        #ssoSplits.sso-public .sso-n { white-space: normal; overflow: visible; text-overflow: clip; font-size: 13.5px; line-height: 1.15; }
         #ssoSplits .sso-gap { border-top: 2px solid #555; }
         #ssoSplits .sso-cur { background: linear-gradient(#3373f4, #153574); }
         #ssoSplits .sso-d, #ssoSplits .sso-t { text-align: right; }
@@ -1227,6 +1233,7 @@
             document.body.appendChild(el);
         }
         el._onReset = p.onReset;
+        el.classList.toggle('sso-public', false);
         el.style.display = pref(PREF_SPLITS, true) ? '' : 'none';
         if (el.style.display) return;
         try { p.place(el); } catch {}
@@ -2468,6 +2475,7 @@
                     });
                     document.body.appendChild(el);
                 }
+                el.classList.toggle('sso-public', true);
                 el._onReset = () => {
                     if (!confirm('Reset your PBs and attempts for the records on this panel?')) return;
                     for (const rec of this.shownRecs()) {
