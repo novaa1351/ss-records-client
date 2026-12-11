@@ -144,14 +144,21 @@
     // World records (Profile → World Records), which are also the records the public panel
     // can track. The list is records.json in this repo, fetched at startup and cached, so a
     // new record only needs that file edited; BUILTIN_RECORDS is the fallback copy.
-    //   type 'killstreak': the fastest `kills`-kill streak in one life (`time`, ms)
-    //   type 'highest':    the most kills in one life (`streak`)
-    //   `modes`: absent = every game mode, or a list of gameType numbers (hud.game.gameType)
+    // Each record has `metric` = how it's measured (see KINDS), and `value` (the world
+    // record: ms for times, else a count), `holder`, `version` (null = N/A).
+    //   killstreak     { kills, weapons?, modes? }  fastest N kills in one life
+    //   highestStreak  { weapons?, modes?, condition? } most kills in one life
+    //   parkour        { map }            fastest offline completion
+    //   parkourAvg     { map, runs }      average of `runs` completions
+    //   ctsScore, powerup { powerup }, oneShot
+    //   weapons: "noSecondary" | "secondaryOnly" | [damage types] (0 Egg47, 1 Scrambler,
+    //            2 Free Ranger, 3 Pistol, 4 RPEGG, 5 Whipper, 6 Crackshot, 7 Trihard,
+    //            8 Grenade, 9 Melee); modes: gameType numbers (0 FFA, 1 Teams, 2 CTS, 3 KOTC)
     const RECORDS_URL = 'https://raw.githubusercontent.com/novaa1351/ss-records-client/main/records.json';
     const PREF_WR = 'ssrWR';                // cached records.json
     const PREF_TRACKED = 'ssrTracked';      // ids of the records shown on the public panel
     const BUILTIN_RECORDS = {
-        "format": 1,
+        "format": 2,
         "updated": "2026-12-11",
         "source": "Shell Shockers Wiki records department",
         "records": [
@@ -159,51 +166,629 @@
                 "id": "ks5",
                 "category": "Fastest Killstreak Records",
                 "name": "Fastest 5 Killstreak",
-                "type": "killstreak",
-                "kills": 5,
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 5
+                },
+                "value": 7016,
                 "holder": "aim.b",
-                "time": 7016,
                 "version": "1.0.29"
             },
             {
                 "id": "ks10",
                 "category": "Fastest Killstreak Records",
                 "name": "Fastest 10 Killstreak",
-                "type": "killstreak",
-                "kills": 10,
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10
+                },
+                "value": 31880,
                 "holder": "<@1122726845171896360>",
-                "time": 31880,
                 "version": "0.45.9"
             },
             {
                 "id": "ks20",
                 "category": "Fastest Killstreak Records",
                 "name": "Fastest 20 Killstreak",
-                "type": "killstreak",
-                "kills": 20,
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 20
+                },
+                "value": 73160,
                 "holder": "Nova",
-                "time": 73160,
                 "version": "0.43.4"
             },
             {
                 "id": "ks50",
                 "category": "Fastest Killstreak Records",
                 "name": "Fastest 50 Killstreak",
-                "type": "killstreak",
-                "kills": 50,
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 50
+                },
+                "value": 350010,
                 "holder": "ZRAEL",
-                "time": 350010,
                 "version": "1.0.28"
             },
             {
                 "id": "ks100",
                 "category": "Fastest Killstreak Records",
                 "name": "Fastest 100 Killstreak",
-                "type": "killstreak",
-                "kills": 100,
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 100
+                },
+                "value": 1073000,
                 "holder": "<@1088477952108396725>",
-                "time": 1073000,
                 "version": "0.45.15"
+            },
+            {
+                "id": "ks5-nosec",
+                "category": "Fastest Killstreaks Without Secondaries",
+                "name": "Fastest 5 Killstreak Without Secondaries",
+                "label": "5 KS No Secondary",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 5,
+                    "weapons": "noSecondary"
+                },
+                "value": 8230,
+                "holder": "Nova",
+                "version": "0.43.4"
+            },
+            {
+                "id": "ks10-nosec",
+                "category": "Fastest Killstreaks Without Secondaries",
+                "name": "Fastest 10 Killstreak Without Secondaries",
+                "label": "10 KS No Secondary",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": "noSecondary"
+                },
+                "value": 37270,
+                "holder": "<@482559006225989652>",
+                "version": "0.45.9"
+            },
+            {
+                "id": "ks20-nosec",
+                "category": "Fastest Killstreaks Without Secondaries",
+                "name": "Fastest 20 Killstreak Without Secondaries",
+                "label": "20 KS No Secondary",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 20,
+                    "weapons": "noSecondary"
+                },
+                "value": 127498,
+                "holder": "aim.b",
+                "version": "1.0.13"
+            },
+            {
+                "id": "ks50-nosec",
+                "category": "Fastest Killstreaks Without Secondaries",
+                "name": "Fastest 50 Killstreak Without Secondaries",
+                "label": "50 KS No Secondary",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 50,
+                    "weapons": "noSecondary"
+                },
+                "value": 576030,
+                "holder": "Foroe",
+                "version": "1.0.13"
+            },
+            {
+                "id": "ks100-nosec",
+                "category": "Fastest Killstreaks Without Secondaries",
+                "name": "Fastest 100 Killstreak Without Secondaries",
+                "label": "100 KS No Secondary",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 100,
+                    "weapons": "noSecondary"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks5-sec",
+                "category": "Fastest Killstreaks With Only Secondaries",
+                "name": "Fastest 5 Killstreak With Only Secondaries",
+                "label": "5 KS Secondary Only",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 5,
+                    "weapons": "secondaryOnly"
+                },
+                "value": 20295,
+                "holder": "godric",
+                "version": "1.0.13"
+            },
+            {
+                "id": "ks10-sec",
+                "category": "Fastest Killstreaks With Only Secondaries",
+                "name": "Fastest 10 Killstreak With Only Secondaries",
+                "label": "10 KS Secondary Only",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": "secondaryOnly"
+                },
+                "value": 75150,
+                "holder": "Foroe",
+                "version": "1.0.25"
+            },
+            {
+                "id": "ks20-sec",
+                "category": "Fastest Killstreaks With Only Secondaries",
+                "name": "Fastest 20 Killstreak With Only Secondaries",
+                "label": "20 KS Secondary Only",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 20,
+                    "weapons": "secondaryOnly"
+                },
+                "value": 267000,
+                "holder": "Mafe",
+                "version": "1.0.25"
+            },
+            {
+                "id": "ks50-sec",
+                "category": "Fastest Killstreaks With Only Secondaries",
+                "name": "Fastest 50 Killstreak With Only Secondaries",
+                "label": "50 KS Secondary Only",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 50,
+                    "weapons": "secondaryOnly"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks100-sec",
+                "category": "Fastest Killstreaks With Only Secondaries",
+                "name": "Fastest 100 Killstreak With Only Secondaries",
+                "label": "100 KS Secondary Only",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 100,
+                    "weapons": "secondaryOnly"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-egg47",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Egg47 Only",
+                "label": "10 KS Egg47",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        0
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-scrambler",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Scrambler Only",
+                "label": "10 KS Scrambler",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        1
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-ranger",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Free Ranger Only",
+                "label": "10 KS Free Ranger",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        2
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-rpegg",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak RPEGG Only",
+                "label": "10 KS RPEGG",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        4
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-whipper",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Whipper Only",
+                "label": "10 KS Whipper",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        5
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-crackshot",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Crackshot Only",
+                "label": "10 KS Crackshot",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        6
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-trihard",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Trihard Only",
+                "label": "10 KS Trihard",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        7
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-pistol",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Pistol Only",
+                "label": "10 KS Pistol",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        3
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-grenade",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Grenade Only",
+                "label": "10 KS Grenade",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        8
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "ks10-melee",
+                "category": "Fastest Weapon Exclusive Killstreaks",
+                "name": "10 Killstreak Melee Only",
+                "label": "10 KS Melee",
+                "metric": {
+                    "kind": "killstreak",
+                    "kills": 10,
+                    "weapons": [
+                        9
+                    ]
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "hks",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak",
+                "label": "Highest KS",
+                "metric": {
+                    "kind": "highestStreak"
+                },
+                "value": 209,
+                "holder": "<@1088477952108396725>",
+                "version": "0.45.14"
+            },
+            {
+                "id": "hks-nosec",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak Without Secondaries",
+                "label": "Highest KS No Secondary",
+                "metric": {
+                    "kind": "highestStreak",
+                    "weapons": "noSecondary"
+                },
+                "value": 63,
+                "holder": "Mafe",
+                "version": "1.0.21"
+            },
+            {
+                "id": "hks-sec",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak With Only Secondaries",
+                "label": "Highest KS Secondary Only",
+                "metric": {
+                    "kind": "highestStreak",
+                    "weapons": "secondaryOnly"
+                },
+                "value": 62,
+                "holder": "Nova",
+                "version": "0.28.5"
+            },
+            {
+                "id": "hks-ffa",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak In FFA",
+                "label": "Highest KS FFA",
+                "metric": {
+                    "kind": "highestStreak",
+                    "modes": [
+                        0
+                    ]
+                },
+                "value": 136,
+                "holder": "Golden Paradise",
+                "version": "0.1.2"
+            },
+            {
+                "id": "hks-teams",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak In Teams",
+                "label": "Highest KS Teams",
+                "metric": {
+                    "kind": "highestStreak",
+                    "modes": [
+                        1
+                    ]
+                },
+                "value": 54,
+                "holder": "Foroe",
+                "version": "1.0.13"
+            },
+            {
+                "id": "hks-cts",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak In CTS",
+                "label": "Highest KS CTS",
+                "metric": {
+                    "kind": "highestStreak",
+                    "modes": [
+                        2
+                    ]
+                },
+                "value": 209,
+                "holder": "<@1088477952108396725>",
+                "version": "0.45.14"
+            },
+            {
+                "id": "hks-kotc",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak In KOTC",
+                "label": "Highest KS KOTC",
+                "metric": {
+                    "kind": "highestStreak",
+                    "modes": [
+                        3
+                    ]
+                },
+                "value": 71,
+                "holder": "Foroe",
+                "version": "1.0.13"
+            },
+            {
+                "id": "hks-still",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak Without Moving",
+                "label": "Highest KS No Moving",
+                "metric": {
+                    "kind": "highestStreak",
+                    "condition": "noMove"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "hks-spatula",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak With the Spatula",
+                "label": "Highest KS Spatula",
+                "metric": {
+                    "kind": "highestStreak",
+                    "condition": "spatula"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "hks-nodmg",
+                "category": "Highest Killstreak Records",
+                "name": "Highest Killstreak Without Taking Damage",
+                "label": "Highest KS No Damage",
+                "metric": {
+                    "kind": "highestStreak",
+                    "condition": "noDamage"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-easy",
+                "category": "Parkour Records",
+                "name": "Fastest time to complete Parkour - Easy map",
+                "label": "Parkour Easy",
+                "metric": {
+                    "kind": "parkour",
+                    "map": "parkour1"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-medium",
+                "category": "Parkour Records",
+                "name": "Fastest time to complete Parkour - Medium map",
+                "label": "Parkour Medium",
+                "metric": {
+                    "kind": "parkour",
+                    "map": "parkour2"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-hard",
+                "category": "Parkour Records",
+                "name": "Fastest time to complete Parkour - Hard map",
+                "label": "Parkour Hard",
+                "metric": {
+                    "kind": "parkour",
+                    "map": "parkour3"
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-easy-avg3",
+                "category": "Parkour Records",
+                "name": "Parkour Easy 3 Completions Average",
+                "label": "Parkour Easy Avg of 3",
+                "metric": {
+                    "kind": "parkourAvg",
+                    "map": "parkour1",
+                    "runs": 3
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-medium-avg3",
+                "category": "Parkour Records",
+                "name": "Parkour Medium 3 Completions Average",
+                "label": "Parkour Medium Avg of 3",
+                "metric": {
+                    "kind": "parkourAvg",
+                    "map": "parkour2",
+                    "runs": 3
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "pk-hard-avg3",
+                "category": "Parkour Records",
+                "name": "Parkour Hard 3 Completions Average",
+                "label": "Parkour Hard Avg of 3",
+                "metric": {
+                    "kind": "parkourAvg",
+                    "map": "parkour3",
+                    "runs": 3
+                },
+                "value": null,
+                "holder": null,
+                "version": null
+            },
+            {
+                "id": "cts-score",
+                "category": "Other Records",
+                "name": "Highest CTS Score",
+                "label": "CTS Score",
+                "metric": {
+                    "kind": "ctsScore"
+                },
+                "value": 1527,
+                "holder": "Sharkbucks",
+                "version": "0.42.7"
+            },
+            {
+                "id": "pu-eggbreaker",
+                "category": "Other Records",
+                "name": "Longest Eggbreaker Power Up Streak",
+                "label": "Eggbreaker",
+                "metric": {
+                    "kind": "powerup",
+                    "powerup": "eggBreaker"
+                },
+                "value": 81910,
+                "holder": "Nova",
+                "version": "1.0.13"
+            },
+            {
+                "id": "pu-mini",
+                "category": "Other Records",
+                "name": "Longest Mini Egg Power Up Streak",
+                "label": "Mini Egg",
+                "metric": {
+                    "kind": "powerup",
+                    "powerup": "miniEgg"
+                },
+                "value": 42006,
+                "holder": "bzzt",
+                "version": "1.1"
+            },
+            {
+                "id": "oneshot",
+                "category": "Other Records",
+                "name": "Highest Amount Of Kills In One Shot",
+                "label": "Kills In One Shot",
+                "metric": {
+                    "kind": "oneShot"
+                },
+                "value": 6,
+                "holder": "PismoPablo",
+                "version": null
             }
         ]
     };
@@ -274,41 +859,76 @@
 
     // ----------------------------------------------------------------- records
 
-    // records.json → a checked list of record definitions (bad entries are skipped).
+    // How each kind of record is shown and compared: unit, and whether more is better.
+    const KINDS = {
+        killstreak: { unit: 'time', more: false },
+        highestStreak: { unit: 'streak', more: true },
+        parkour: { unit: 'time', more: false },
+        parkourAvg: { unit: 'time', more: false },
+        ctsScore: { unit: 'score', more: true },
+        powerup: { unit: 'time', more: true },
+        oneShot: { unit: 'score', more: true },
+    };
+    const UNIT_LABEL = { time: 'Time', streak: 'Streak', score: 'Score' };
+    const SECONDARY = 3;      // damage type of the pistol, the only secondary weapon
+    // What this version can measure in public games (the rest show, with Track greyed out).
+    const canTrack = d => (d.kind === 'killstreak' || d.kind === 'highestStreak') && d.weapons === 'any' && !d.condition;
+
+    // records.json → a checked list of record definitions (bad entries are skipped; a kind
+    // this version doesn't know is still listed, just not tracked). Reads format 1 too.
     function normalizeRecords(json) {
         if (!json || typeof json !== 'object' || !Array.isArray(json.records)) return null;
-        const str = (v, n) => typeof v === 'string' ? v.trim().slice(0, n) : '';
+        const str = (v, n) => typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null;
         const num = v => typeof v === 'number' && isFinite(v) && v >= 0 ? v : null;
+        const ints = (v, max) => Array.isArray(v) ? v.filter(x => Number.isInteger(x) && x >= 0 && x <= max) : null;
         const out = [], seen = new Set();
         for (const r of json.records) {
             if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !/^[\w-]{1,40}$/.test(r.id) || seen.has(r.id)) continue;
-            const type = r.type === 'killstreak' || r.type === 'highest' ? r.type : null;
-            const kills = Number(r.kills);
-            if (!type || (type === 'killstreak' && !(Number.isInteger(kills) && kills >= 1 && kills <= 1000))) continue;
+            let m = r.metric && typeof r.metric === 'object' ? r.metric : null, value = num(r.value);
+            if (!m && r.type === 'killstreak') { m = { kind: 'killstreak', kills: r.kills, modes: r.modes }; value = num(r.time); }      // format 1
+            if (!m && r.type === 'highest') { m = { kind: 'highestStreak', modes: r.modes }; value = num(r.streak); }
+            const kind = m && typeof m.kind === 'string' ? m.kind : null;
+            if (!kind) continue;
+            const kills = Number(m.kills);
+            if (kind === 'killstreak' && !(Number.isInteger(kills) && kills >= 1 && kills <= 1000)) continue;
+            const known = KINDS[kind];
+            const weapons = m.weapons === 'noSecondary' || m.weapons === 'secondaryOnly' ? m.weapons
+                : Array.isArray(m.weapons) ? ints(m.weapons, 10) : 'any';
             seen.add(r.id);
-            const name = str(r.name, 80) || r.id;
+            const name = str(r.name, 90) || r.id;
             out.push({
-                id: r.id, type, name,
-                kills: type === 'killstreak' ? kills : null,
-                label: str(r.label, 30) || (type === 'killstreak' ? `${kills} Killstreak` : name),
+                id: r.id, name, kind,
+                label: str(r.label, 30) || (kind === 'killstreak' && weapons === 'any' ? `${kills} Killstreak` : name),
                 category: str(r.category, 80) || 'Records',
-                holder: str(r.holder, 80) || '-',
-                time: type === 'killstreak' ? num(r.time) : null,
-                streak: type === 'highest' ? num(r.streak) : null,
-                version: str(r.version, 24) || '-',
-                modes: Array.isArray(r.modes) ? r.modes.filter(Number.isInteger) : null,
+                kills: kind === 'killstreak' ? kills : null,
+                weapons,
+                modes: ints(m.modes, 20),
+                condition: str(m.condition, 30),
+                map: str(m.map, 40),
+                runs: Number.isInteger(m.runs) && m.runs >= 1 && m.runs <= 20 ? m.runs : null,
+                powerup: str(m.powerup, 30),
+                unit: known ? known.unit : (UNIT_LABEL[r.unit] ? r.unit : 'score'),
+                more: known ? known.more : r.more === true,
+                value,
+                holder: str(r.holder, 80),
+                version: str(r.version, 24),
             });
         }
         return out.length ? out : null;
     }
 
+    // Newer list wins: later `updated`, then higher `format`.
+    const newerOrSame = (a, b) => !b || String(a.updated || '') > String(b.updated || '') ||
+        (String(a.updated || '') === String(b.updated || '') && (a.format || 1) >= (b.format || 1));
+
     const records = {
-        defs: null, updated: '', source: '',
+        defs: null, updated: '', source: '', json: null,
         listeners: [],
         use(json, save) {
             const defs = normalizeRecords(json);
             if (!defs) return false;
             this.defs = defs;
+            this.json = json;
             this.updated = typeof json.updated === 'string' ? json.updated.slice(0, 24) : '';
             this.source = typeof json.source === 'string' ? json.source.slice(0, 80) : '';
             if (save) saveJSON(PREF_WR, json);
@@ -319,11 +939,17 @@
             if (typeof fetch !== 'function') return;
             fetch(RECORDS_URL, { cache: 'no-cache' })
                 .then(r => (r.ok ? r.json() : null))
-                .then(json => { if (json && !this.use(json, true)) warn('records-bad', 'records.json not understood – keeping the saved list'); })
+                .then(json => {
+                    if (!json || !newerOrSame(json, this.json)) return;   // never step back to an older list
+                    if (!this.use(json, true)) warn('records-bad', 'records.json not understood – keeping the saved list');
+                })
                 .catch(() => {});   // offline: the cached or built-in list stays
         },
     };
-    if (!records.use(loadJSON(PREF_WR, null), false)) records.use(BUILTIN_RECORDS, false);
+    {
+        const cached = loadJSON(PREF_WR, null);
+        if (!(cached && newerOrSame(cached, BUILTIN_RECORDS) && records.use(cached, false))) records.use(BUILTIN_RECORDS, false);
+    }
 
     // Which records the public panel shows (Profile → World Records → Track).
     let trackedCache = null;
@@ -336,12 +962,18 @@
     }
     window.addEventListener('storage', e => { if (e.key === PREF_TRACKED) trackedCache = null; });
 
-    // Your PB for a record (ms, or the streak for 'highest'), from what's saved.
+    // Your PB for a record, from what's saved (null = none yet / not measured).
     function pbFor(def) {
+        if (def.kind === 'parkour') {
+            const st = def.map ? loadJSON(STORE_PREFIX + def.map, null) : null;
+            const t = st && Array.isArray(st.pb) ? st.pb[st.pb.length - 1] : null;
+            return typeof t === 'number' ? t : null;
+        }
         const st = loadJSON(REC_PREFIX + def.id, null);
         if (!st) return null;
-        if (def.type === 'highest') return typeof st.best === 'number' ? st.best : null;
-        return Array.isArray(st.pb) && typeof st.pb[0] === 'number' ? st.pb[0] : null;
+        if (def.kind === 'highestStreak') return typeof st.best === 'number' ? st.best : null;
+        if (def.kind === 'killstreak') return Array.isArray(st.pb) && typeof st.pb[0] === 'number' ? st.pb[0] : null;
+        return null;
     }
 
     const whenReady = (test, cb, every = 100) => {
@@ -877,6 +1509,7 @@
         #ssr_wr dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
         #ssr_wr .ssr-wr-pb { border-top: 1px solid rgba(255, 255, 255, .25); padding-top: .35em; margin-top: .15em; }
         #ssr_wr .ssr-wr-beat { color: #ffd34d; }
+        #ssr_wr .ssr-wr-soon { opacity: .45; cursor: not-allowed; }
         #ssr_wr .ssr-wr-foot { margin-top: 1.2em; font-size: .85em; opacity: .75; }
     `;
 
@@ -915,19 +1548,20 @@
             for (const [cat, defs] of cats) {
                 html += `<section class="ssr-wr-cat"><h3 class="text-shadow-black-40 text_white nospace">${esc(cat)}</h3><div class="ssr-wr-grid">`;
                 for (const def of defs) {
-                    const highest = def.type === 'highest';
-                    const wr = highest ? def.streak : def.time;
-                    const pb = pbFor(def);
-                    const beat = pb !== null && wr !== null && (highest ? pb > wr : pb < wr);
-                    const show = v => v === null ? '-' : highest ? String(v) : fmtLong(v);
+                    const wr = def.value, pb = pbFor(def);
+                    const beat = pb !== null && wr !== null && (def.more ? pb > wr : pb < wr);
+                    const show = (v, none) => v === null ? none : def.unit === 'time' ? fmtLong(v) : String(v);
+                    const can = canTrack(def);
+                    const track = can
+                        ? `<label class="ss_checkbox label">Track<input type="checkbox" data-id="${esc(def.id)}"${tracked.includes(def.id) ? ' checked' : ''}><span class="checkmark"></span></label>`
+                        : `<label class="ss_checkbox label ssr-wr-soon" title="Tracking for this record is coming soon">Track<input type="checkbox" disabled><span class="checkmark"></span></label>`;
                     html +=
                         `<div class="ssr-wr-card bg_blue3 roundme_lg text_white">` +
-                        `<div class="ssr-wr-head"><span class="ssr-wr-name">${esc(def.name)}</span>` +
-                        `<label class="ss_checkbox label">Track<input type="checkbox" data-id="${esc(def.id)}"${tracked.includes(def.id) ? ' checked' : ''}><span class="checkmark"></span></label></div>` +
-                        `<dl><dt>Holder</dt><dd>${esc(def.holder)}</dd>` +
-                        `<dt>${highest ? 'Streak' : 'Time'}</dt><dd>${esc(show(wr))}</dd>` +
-                        `<dt>Version</dt><dd>${esc(def.version)}</dd>` +
-                        `<dt class="ssr-wr-pb">Your PB</dt><dd class="ssr-wr-pb${beat ? ' ssr-wr-beat' : ''}"${beat ? ' title="Better than the world record!"' : ''}>${esc(show(pb))}</dd></dl></div>`;
+                        `<div class="ssr-wr-head"><span class="ssr-wr-name">${esc(def.name)}</span>${track}</div>` +
+                        `<dl><dt>Holder</dt><dd>${esc(def.holder ?? 'N/A')}</dd>` +
+                        `<dt>${UNIT_LABEL[def.unit]}</dt><dd>${esc(show(wr, 'N/A'))}</dd>` +
+                        `<dt>Version</dt><dd>${esc(def.version ?? 'N/A')}</dd>` +
+                        `<dt class="ssr-wr-pb">PB</dt><dd class="ssr-wr-pb${beat ? ' ssr-wr-beat' : ''}"${beat ? ' title="Better than the world record!"' : ''}>${esc(show(pb, '-'))}</dd></dl></div>`;
                 }
                 html += '</div></section>';
             }
@@ -1527,17 +2161,17 @@
             life: null,         // the current life's log
             // Every record is measured in every life (PBs build up whether or not it's
             // tracked); the panel shows only the tracked ones.
-            //   'killstreak': a one-split SplitSet, its time = the life's Nth kill
-            //   'highest':    { best, attempts }, the most kills in one life
+            //   killstreak:    a one-split SplitSet, its time = the life's Nth kill
+            //   highestStreak: { best, attempts }, the most kills in one life
             recs: [],
 
             setRecords(defs) {
                 const old = new Map(this.recs.map(r => [r.def.id, r]));
-                this.recs = defs.map(def => {
+                this.recs = defs.filter(canTrack).map(def => {
                     const o = old.get(def.id);
-                    if (o && o.def.type === def.type && o.def.kills === def.kills) { o.def = def; return o; }
+                    if (o && o.def.kind === def.kind && o.def.kills === def.kills) { o.def = def; return o; }
                     const key = REC_PREFIX + def.id;
-                    if (def.type === 'highest') {
+                    if (def.kind === 'highestStreak') {
                         const st = loadJSON(key, null);
                         return { def, key, st: st && typeof st === 'object' ? st : { best: null, attempts: 0 }, on: false, lifeBest: false };
                     }

@@ -80,14 +80,29 @@ The list comes from [records.json](records.json) in this repo, so it stays up to
 Edit `records.json` on GitHub and commit. Each record looks like:
 
 ```json
-{ "id": "ks10", "category": "Fastest Killstreak Records", "name": "Fastest 10 Killstreak",
-  "type": "killstreak", "kills": 10, "holder": "Nova", "time": 31880, "version": "0.45.9" }
+{
+  "id": "ks10-nosec",
+  "category": "Fastest Killstreaks Without Secondaries",
+  "name": "Fastest 10 Killstreak Without Secondaries",
+  "label": "10 KS No Secondary",
+  "metric": { "kind": "killstreak", "kills": 10, "weapons": "noSecondary" },
+  "value": 37270,
+  "holder": "Nova",
+  "version": "0.45.9"
+}
 ```
 
-- `time` is in milliseconds (31s 880ms = `31880`; 1m 13s 160ms = `73160`).
-- `type` is `killstreak` (fastest N kills in one life, needs `kills` and `time`) or `highest` (most kills in one life, needs `streak`).
+- `value` is the world record: **milliseconds** for times (37s 270ms = `37270`; 1m 13s 160ms = `73160`), otherwise the streak or score. Use `null` for **N/A** (same for `holder` and `version`).
 - Keep each `id` the same when a record is broken: players' PBs and Track ticks are stored under it.
-- Update `updated` at the top, too. Players see it under the list.
+- `label` is the short name on the split timer (optional).
+- `metric` says how the client measures it:
+  - `killstreak` (`kills`): fastest N kills in one life
+  - `highestStreak`: most kills in one life
+  - `weapons` (optional): `"noSecondary"`, `"secondaryOnly"` or a list of weapons by number: 0 Egg47, 1 Scrambler, 2 Free Ranger, 3 Pistol, 4 RPEGG, 5 Whipper, 6 Crackshot, 7 Trihard, 8 Grenade, 9 Melee
+  - `modes` (optional): `[0]` FFA, `[1]` Teams, `[2]` CTS, `[3]` KOTC
+  - `condition` (optional): `"noMove"`, `"spatula"`, `"noDamage"`
+  - `parkour` (`map`: `parkour1` / `parkour2` / `parkour3`), `parkourAvg` (`map`, `runs`), `ctsScore`, `powerup` (`"eggBreaker"` / `"miniEgg"`), `oneShot`
+- Bump `updated` at the top (e.g. `"2026-12-20"`). Players see it under the list, and the client only takes a list that's at least as new as the one it has.
 
 ## Keybinds
 

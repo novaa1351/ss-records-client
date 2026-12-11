@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "updated": "2026-12-11",
   "source": "Shell Shockers Wiki records department",
   "records": [
@@ -7,51 +7,629 @@
       "id": "ks5",
       "category": "Fastest Killstreak Records",
       "name": "Fastest 5 Killstreak",
-      "type": "killstreak",
-      "kills": 5,
+      "metric": {
+        "kind": "killstreak",
+        "kills": 5
+      },
+      "value": 7016,
       "holder": "aim.b",
-      "time": 7016,
       "version": "1.0.29"
     },
     {
       "id": "ks10",
       "category": "Fastest Killstreak Records",
       "name": "Fastest 10 Killstreak",
-      "type": "killstreak",
-      "kills": 10,
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10
+      },
+      "value": 31880,
       "holder": "<@1122726845171896360>",
-      "time": 31880,
       "version": "0.45.9"
     },
     {
       "id": "ks20",
       "category": "Fastest Killstreak Records",
       "name": "Fastest 20 Killstreak",
-      "type": "killstreak",
-      "kills": 20,
+      "metric": {
+        "kind": "killstreak",
+        "kills": 20
+      },
+      "value": 73160,
       "holder": "Nova",
-      "time": 73160,
       "version": "0.43.4"
     },
     {
       "id": "ks50",
       "category": "Fastest Killstreak Records",
       "name": "Fastest 50 Killstreak",
-      "type": "killstreak",
-      "kills": 50,
+      "metric": {
+        "kind": "killstreak",
+        "kills": 50
+      },
+      "value": 350010,
       "holder": "ZRAEL",
-      "time": 350010,
       "version": "1.0.28"
     },
     {
       "id": "ks100",
       "category": "Fastest Killstreak Records",
       "name": "Fastest 100 Killstreak",
-      "type": "killstreak",
-      "kills": 100,
+      "metric": {
+        "kind": "killstreak",
+        "kills": 100
+      },
+      "value": 1073000,
       "holder": "<@1088477952108396725>",
-      "time": 1073000,
       "version": "0.45.15"
+    },
+    {
+      "id": "ks5-nosec",
+      "category": "Fastest Killstreaks Without Secondaries",
+      "name": "Fastest 5 Killstreak Without Secondaries",
+      "label": "5 KS No Secondary",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 5,
+        "weapons": "noSecondary"
+      },
+      "value": 8230,
+      "holder": "Nova",
+      "version": "0.43.4"
+    },
+    {
+      "id": "ks10-nosec",
+      "category": "Fastest Killstreaks Without Secondaries",
+      "name": "Fastest 10 Killstreak Without Secondaries",
+      "label": "10 KS No Secondary",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": "noSecondary"
+      },
+      "value": 37270,
+      "holder": "<@482559006225989652>",
+      "version": "0.45.9"
+    },
+    {
+      "id": "ks20-nosec",
+      "category": "Fastest Killstreaks Without Secondaries",
+      "name": "Fastest 20 Killstreak Without Secondaries",
+      "label": "20 KS No Secondary",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 20,
+        "weapons": "noSecondary"
+      },
+      "value": 127498,
+      "holder": "aim.b",
+      "version": "1.0.13"
+    },
+    {
+      "id": "ks50-nosec",
+      "category": "Fastest Killstreaks Without Secondaries",
+      "name": "Fastest 50 Killstreak Without Secondaries",
+      "label": "50 KS No Secondary",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 50,
+        "weapons": "noSecondary"
+      },
+      "value": 576030,
+      "holder": "Foroe",
+      "version": "1.0.13"
+    },
+    {
+      "id": "ks100-nosec",
+      "category": "Fastest Killstreaks Without Secondaries",
+      "name": "Fastest 100 Killstreak Without Secondaries",
+      "label": "100 KS No Secondary",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 100,
+        "weapons": "noSecondary"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks5-sec",
+      "category": "Fastest Killstreaks With Only Secondaries",
+      "name": "Fastest 5 Killstreak With Only Secondaries",
+      "label": "5 KS Secondary Only",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 5,
+        "weapons": "secondaryOnly"
+      },
+      "value": 20295,
+      "holder": "godric",
+      "version": "1.0.13"
+    },
+    {
+      "id": "ks10-sec",
+      "category": "Fastest Killstreaks With Only Secondaries",
+      "name": "Fastest 10 Killstreak With Only Secondaries",
+      "label": "10 KS Secondary Only",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": "secondaryOnly"
+      },
+      "value": 75150,
+      "holder": "Foroe",
+      "version": "1.0.25"
+    },
+    {
+      "id": "ks20-sec",
+      "category": "Fastest Killstreaks With Only Secondaries",
+      "name": "Fastest 20 Killstreak With Only Secondaries",
+      "label": "20 KS Secondary Only",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 20,
+        "weapons": "secondaryOnly"
+      },
+      "value": 267000,
+      "holder": "Mafe",
+      "version": "1.0.25"
+    },
+    {
+      "id": "ks50-sec",
+      "category": "Fastest Killstreaks With Only Secondaries",
+      "name": "Fastest 50 Killstreak With Only Secondaries",
+      "label": "50 KS Secondary Only",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 50,
+        "weapons": "secondaryOnly"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks100-sec",
+      "category": "Fastest Killstreaks With Only Secondaries",
+      "name": "Fastest 100 Killstreak With Only Secondaries",
+      "label": "100 KS Secondary Only",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 100,
+        "weapons": "secondaryOnly"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-egg47",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Egg47 Only",
+      "label": "10 KS Egg47",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          0
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-scrambler",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Scrambler Only",
+      "label": "10 KS Scrambler",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          1
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-ranger",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Free Ranger Only",
+      "label": "10 KS Free Ranger",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          2
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-rpegg",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak RPEGG Only",
+      "label": "10 KS RPEGG",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          4
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-whipper",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Whipper Only",
+      "label": "10 KS Whipper",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          5
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-crackshot",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Crackshot Only",
+      "label": "10 KS Crackshot",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          6
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-trihard",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Trihard Only",
+      "label": "10 KS Trihard",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          7
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-pistol",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Pistol Only",
+      "label": "10 KS Pistol",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          3
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-grenade",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Grenade Only",
+      "label": "10 KS Grenade",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          8
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "ks10-melee",
+      "category": "Fastest Weapon Exclusive Killstreaks",
+      "name": "10 Killstreak Melee Only",
+      "label": "10 KS Melee",
+      "metric": {
+        "kind": "killstreak",
+        "kills": 10,
+        "weapons": [
+          9
+        ]
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "hks",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak",
+      "label": "Highest KS",
+      "metric": {
+        "kind": "highestStreak"
+      },
+      "value": 209,
+      "holder": "<@1088477952108396725>",
+      "version": "0.45.14"
+    },
+    {
+      "id": "hks-nosec",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak Without Secondaries",
+      "label": "Highest KS No Secondary",
+      "metric": {
+        "kind": "highestStreak",
+        "weapons": "noSecondary"
+      },
+      "value": 63,
+      "holder": "Mafe",
+      "version": "1.0.21"
+    },
+    {
+      "id": "hks-sec",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak With Only Secondaries",
+      "label": "Highest KS Secondary Only",
+      "metric": {
+        "kind": "highestStreak",
+        "weapons": "secondaryOnly"
+      },
+      "value": 62,
+      "holder": "Nova",
+      "version": "0.28.5"
+    },
+    {
+      "id": "hks-ffa",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak In FFA",
+      "label": "Highest KS FFA",
+      "metric": {
+        "kind": "highestStreak",
+        "modes": [
+          0
+        ]
+      },
+      "value": 136,
+      "holder": "Golden Paradise",
+      "version": "0.1.2"
+    },
+    {
+      "id": "hks-teams",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak In Teams",
+      "label": "Highest KS Teams",
+      "metric": {
+        "kind": "highestStreak",
+        "modes": [
+          1
+        ]
+      },
+      "value": 54,
+      "holder": "Foroe",
+      "version": "1.0.13"
+    },
+    {
+      "id": "hks-cts",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak In CTS",
+      "label": "Highest KS CTS",
+      "metric": {
+        "kind": "highestStreak",
+        "modes": [
+          2
+        ]
+      },
+      "value": 209,
+      "holder": "<@1088477952108396725>",
+      "version": "0.45.14"
+    },
+    {
+      "id": "hks-kotc",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak In KOTC",
+      "label": "Highest KS KOTC",
+      "metric": {
+        "kind": "highestStreak",
+        "modes": [
+          3
+        ]
+      },
+      "value": 71,
+      "holder": "Foroe",
+      "version": "1.0.13"
+    },
+    {
+      "id": "hks-still",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak Without Moving",
+      "label": "Highest KS No Moving",
+      "metric": {
+        "kind": "highestStreak",
+        "condition": "noMove"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "hks-spatula",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak With the Spatula",
+      "label": "Highest KS Spatula",
+      "metric": {
+        "kind": "highestStreak",
+        "condition": "spatula"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "hks-nodmg",
+      "category": "Highest Killstreak Records",
+      "name": "Highest Killstreak Without Taking Damage",
+      "label": "Highest KS No Damage",
+      "metric": {
+        "kind": "highestStreak",
+        "condition": "noDamage"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-easy",
+      "category": "Parkour Records",
+      "name": "Fastest time to complete Parkour - Easy map",
+      "label": "Parkour Easy",
+      "metric": {
+        "kind": "parkour",
+        "map": "parkour1"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-medium",
+      "category": "Parkour Records",
+      "name": "Fastest time to complete Parkour - Medium map",
+      "label": "Parkour Medium",
+      "metric": {
+        "kind": "parkour",
+        "map": "parkour2"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-hard",
+      "category": "Parkour Records",
+      "name": "Fastest time to complete Parkour - Hard map",
+      "label": "Parkour Hard",
+      "metric": {
+        "kind": "parkour",
+        "map": "parkour3"
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-easy-avg3",
+      "category": "Parkour Records",
+      "name": "Parkour Easy 3 Completions Average",
+      "label": "Parkour Easy Avg of 3",
+      "metric": {
+        "kind": "parkourAvg",
+        "map": "parkour1",
+        "runs": 3
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-medium-avg3",
+      "category": "Parkour Records",
+      "name": "Parkour Medium 3 Completions Average",
+      "label": "Parkour Medium Avg of 3",
+      "metric": {
+        "kind": "parkourAvg",
+        "map": "parkour2",
+        "runs": 3
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "pk-hard-avg3",
+      "category": "Parkour Records",
+      "name": "Parkour Hard 3 Completions Average",
+      "label": "Parkour Hard Avg of 3",
+      "metric": {
+        "kind": "parkourAvg",
+        "map": "parkour3",
+        "runs": 3
+      },
+      "value": null,
+      "holder": null,
+      "version": null
+    },
+    {
+      "id": "cts-score",
+      "category": "Other Records",
+      "name": "Highest CTS Score",
+      "label": "CTS Score",
+      "metric": {
+        "kind": "ctsScore"
+      },
+      "value": 1527,
+      "holder": "Sharkbucks",
+      "version": "0.42.7"
+    },
+    {
+      "id": "pu-eggbreaker",
+      "category": "Other Records",
+      "name": "Longest Eggbreaker Power Up Streak",
+      "label": "Eggbreaker",
+      "metric": {
+        "kind": "powerup",
+        "powerup": "eggBreaker"
+      },
+      "value": 81910,
+      "holder": "Nova",
+      "version": "1.0.13"
+    },
+    {
+      "id": "pu-mini",
+      "category": "Other Records",
+      "name": "Longest Mini Egg Power Up Streak",
+      "label": "Mini Egg",
+      "metric": {
+        "kind": "powerup",
+        "powerup": "miniEgg"
+      },
+      "value": 42006,
+      "holder": "bzzt",
+      "version": "1.1"
+    },
+    {
+      "id": "oneshot",
+      "category": "Other Records",
+      "name": "Highest Amount Of Kills In One Shot",
+      "label": "Kills In One Shot",
+      "metric": {
+        "kind": "oneShot"
+      },
+      "value": 6,
+      "holder": "PismoPablo",
+      "version": null
     }
   ]
 }

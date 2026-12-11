@@ -138,7 +138,9 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
     // ---------------- Tracking: the panel shows only tracked records; none = no panel
     {
         const L = lobby({});
-        assert(L.pub.recs.map(r => r.def.id).join() === 'ks5,ks10,ks20,ks50,ks100', 'the five built-in records are measured');
+        assert(L.pub.recs.map(r => r.def.id).join() === 'ks5,ks10,ks20,ks50,ks100,hks,hks-ffa,hks-teams,hks-cts,hks-kotc',
+            `records this version can measure: any-weapon killstreaks and highest streaks (${L.pub.recs.map(r => r.def.id)})`);
+        assert(L.env.win.__ssr.records.defs.length === 45, 'all 45 records are listed');
         L.spawn(1000);
         for (let k = 1; k <= 5; k++) L.kill(1000 + 300 * k, k);
         L.pub.render();
@@ -164,7 +166,7 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
         const { records, normalizeRecords, pbFor, fmtLong } = L.env.win.__ssr;
         assert(close(L.saved('ks10').pb[0], 9000) && L.rec('ks10').sp.store.attempts === 4, "3.1's PB survives the record's new name");
         const bad = normalizeRecords({ records: [{ id: 'x' }, { id: 'ok', type: 'killstreak', kills: 3 }, { id: 'ok', type: 'killstreak', kills: 4 }, { id: '<b>', type: 'killstreak', kills: 2 }, { id: 'big', type: 'killstreak', kills: 5000 }] });
-        assert(bad.length === 1 && bad[0].id === 'ok' && bad[0].label === '3 Killstreak' && bad[0].holder === '-', 'bad / duplicate entries are skipped, defaults filled in');
+        assert(bad.length === 1 && bad[0].id === 'ok' && bad[0].label === '3 Killstreak' && bad[0].holder === null, 'bad / duplicate entries are skipped, defaults filled in');
         assert(normalizeRecords({}) === null && normalizeRecords(null) === null, 'an unreadable records.json is ignored');
         L.spawn(1000);
         L.kill(1500, 1);
@@ -183,6 +185,26 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
         assert(pbFor(records.defs[1]) === 7 && pbFor(records.defs[0]) === 9000, 'PBs for the World Records tab: best streak 7, Fastest 10 9.000');
         assert(fmtLong(7016) === '7s 16ms' && fmtLong(73160) === '1m 13s 160ms' && fmtLong(1073000) === '17m 53s' && fmtLong(350010) === '5m 50s 10ms' && fmtLong(null) === '-',
             'times in the records style (7s 16ms, 1m 13s 160ms, 17m 53s)');
+    }
+
+    // ---------------- Format 2: how records are measured; what's trackable; newer list wins
+    {
+        const L = lobby({ 'ssoSplits:parkour2': JSON.stringify({ names: ['a', 'b'], attempts: 3, completed: 1, pb: [1000, 52345], best: [1000, 51345] }) });
+        const { records, normalizeRecords, pbFor } = L.env.win.__ssr;
+        const d = id => records.defs.find(x => x.id === id);
+        assert(d('ks10-nosec').weapons === 'noSecondary' && d('ks10-crackshot').weapons.join() === '6' && d('hks-still').condition === 'noMove',
+            'weapon rules and conditions are read');
+        assert(d('pu-eggbreaker').unit === 'time' && d('pu-eggbreaker').more && d('oneshot').unit === 'score' && d('pk-easy').unit === 'time' && !d('pk-easy').more,
+            'units: power-up streaks are times where longer wins, one-shot kills are a score');
+        assert(d('ks100-nosec').value === null && d('ks100-nosec').holder === null && d('oneshot').version === null, 'N/A entries stay empty');
+        assert(pbFor(d('pk-medium')) === 52345, 'Parkour PB comes from the offline timer (Medium 52.345)');
+        const odd = normalizeRecords({ records: [{ id: 'new', name: 'Something New', metric: { kind: 'futureKind' }, value: 3, unit: 'score' }] });
+        assert(odd && odd[0].kind === 'futureKind' && odd[0].unit === 'score', "a kind this version doesn't know is still listed");
+        const older = { format: 1, updated: '2026-12-11', records: [{ id: 'ks5', type: 'killstreak', kills: 5, time: 1 }] };
+        const newer = { format: 2, updated: '2027-02-01', records: [{ id: 'ks5', name: 'Fastest 5', metric: { kind: 'killstreak', kills: 5 }, value: 6000, holder: 'X' }] };
+        assert(lobby({ ssrWR: JSON.stringify(older) }).env.win.__ssr.records.defs.length === 45, "a saved list older than the built-in one (3.2.0's) is replaced");
+        const N = lobby({ ssrWR: JSON.stringify(newer) }).env.win.__ssr.records;
+        assert(N.defs.length === 1 && N.defs[0].value === 6000, 'a saved list newer than the built-in one is kept');
     }
 
     done();
