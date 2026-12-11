@@ -53,8 +53,25 @@ In public games, a records panel appears at the top right, under the FPS/ping bo
 - **Each life is an attempt.** The clock starts when the server says you spawned. All rows run together, and each row's time stops on that record's kill: your 10th kill stops Fastest 10, while Fastest 20 and the life timer keep going.
 - While a row is running, the middle column shows how far you are from your PB (green: still under it). A finished row shows your time vs your PB, in gold if it's a new PB. Between lives, each row shows your PB.
 - **Dying ends the attempt**, and so does pausing (leaving play). A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
-- Every game mode counts for now. Per-mode records are planned.
 - Your PB is recorded for every record, tracked or not, so it's there when you start tracking one.
+
+### How each kind of record is measured
+
+| Record | Rule the client follows |
+| --- | --- |
+| Fastest N Killstreak | time from your spawn to your Nth kill in that life |
+| …Without Secondaries | only primary-weapon kills; a pistol, grenade or melee kill, or switching to the pistol at all, ends the attempt |
+| …With Only Secondaries | only pistol, grenade and melee kills; any other kill ends the attempt |
+| …*Weapon* Only (Egg47, Scrambler, …, Grenade, Melee) | only kills with that weapon; any other kill ends the attempt |
+| Highest Killstreak (In FFA / Teams / CTS / KOTC) | most kills in one life (in that game mode) |
+| Highest KS Without Moving | ends the moment you move from where you spawned (jumping and knockback count) |
+| Highest KS With the Spatula | only kills made while you carry the spatula; a new carry starts over |
+| Highest KS Without Taking Damage | ends on any hit, shield hits included |
+| Longest Egg Breaker / Mini Egg Power Up Streak | how long the power-up stays on |
+| Parkour (fastest / 3 completions average) | the offline timer: your best run, and your best average of 3 finished runs in a row (an unfinished or practice run breaks the chain) |
+| Highest CTS Score, Kills In One Shot | not measured: verified from video only |
+
+When a record's rule breaks, its row shows **✗** (hover it to see why) and that record waits for your next life.
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
 | Control (default) | Action |

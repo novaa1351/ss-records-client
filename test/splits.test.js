@@ -201,6 +201,26 @@ const saved = (t, k = 'ssoSplits:parkour1') => JSON.parse(t.store[k]);
         assert(rp.practice && rp.splits[0] === null && rp.splits[1] !== null && rp.state === 'finished', 'practice run skips coin 1, records Neo');
     }
 
+    // ---------------- Average of 3 completions in a row (Parkour - Easy)
+    {
+        const t = await offline('parkour1', EASY);
+        const { pk, env, store } = t;
+        run(t, easyLegs(0.1));
+        run(t, easyLegs(0.1, 15)); pk.abandon('reset');            // an unfinished run breaks the chain
+        assert(pk.chain.length === 0, 'an unfinished run breaks "in a row"');
+        const times = [];
+        for (const sp of [0.1, 0.2, 0.15]) times.push(run(t, easyLegs(sp)).time);
+        const avg = (times[0] + times[1] + times[2]) / 3;
+        const saved3 = JSON.parse(store['ssrAvg3:parkour1']);
+        assert(close(saved3.best, avg, 1e-6) && saved3.runs.length === 3, `avg of 3 in a row saved (${(avg / 1000).toFixed(3)})`);
+        assert(env.win.__ssr.pbFor(env.win.__ssr.records.defs.find(d => d.id === 'pk-easy-avg3')) === saved3.best, 'the World Records PB reads it');
+        assert(/Avg of 3 in a row/.test(env.panel()), 'the offline panel shows the average line');
+        run(t, easyLegs(0.05));
+        assert(JSON.parse(store['ssrAvg3:parkour1']).best === saved3.best, 'a slower average does not replace the best');
+        pk.practice = true; run(t, easyLegs(0.1)); pk.practice = false;
+        assert(pk.chain.length === 0, 'a practice run breaks it too');
+    }
+
     // ---------------- Tick clock out of phase: the safety net re-aligns
     for (const phase of [10, -10]) {
         const t = await offline('parkour1', EASY, { phase });

@@ -138,8 +138,8 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
     // ---------------- Tracking: the panel shows only tracked records; none = no panel
     {
         const L = lobby({});
-        assert(L.pub.recs.map(r => r.def.id).join() === 'ks5,ks10,ks20,ks50,ks100,hks,hks-ffa,hks-teams,hks-cts,hks-kotc',
-            `records this version can measure: any-weapon killstreaks and highest streaks (${L.pub.recs.map(r => r.def.id)})`);
+        assert(L.pub.recs.length === 37 && !L.pub.recs.some(r => /^pk-|cts-score|oneshot/.test(r.def.id)),
+            `37 records measured in public games; parkour, CTS score and one-shot are not (${L.pub.recs.length})`);
         assert(L.env.win.__ssr.records.defs.length === 45, 'all 45 records are listed');
         L.spawn(1000);
         for (let k = 1; k <= 5; k++) L.kill(1000 + 300 * k, k);
@@ -205,6 +205,89 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
         assert(lobby({ ssrWR: JSON.stringify(older) }).env.win.__ssr.records.defs.length === 45, "a saved list older than the built-in one (3.2.0's) is replaced");
         const N = lobby({ ssrWR: JSON.stringify(newer) }).env.win.__ssr.records;
         assert(N.defs.length === 1 && N.defs[0].value === 6000, 'a saved list newer than the built-in one is kept');
+    }
+
+    // ---------------- Tracking rules
+    {
+        const all = ['ks10-crackshot', 'ks5-nosec', 'ks5-sec', 'hks-still', 'hks-nodmg', 'hks-spatula', 'pu-eggbreaker', 'pu-mini', 'hks-cts', 'ks5'];
+        const L = lobby({ ssrTracked: JSON.stringify(all) });
+        const R = id => L.rec(id);
+        const k = (t, dmg, n) => L.kill(t, n, { killerDmgType: 2, victimDmgType: dmg });
+        const at = (t, hud, ev = []) => L.frame(t, ev, hud);
+        const spawnAt = (t, pos = [10, 1.05, 10]) => { L.spawn(t); at(t + 10, { pos, hp: 100, slot: 0, streaks: 0 }); };
+
+        // Weapon-exclusive: 10 Crackshot kills (the weapon is victimDmgType, not killerDmgType).
+        spawnAt(1000);
+        for (let n = 1; n <= 10; n++) k(1000 + 200 * n, 6, n);
+        assert(R('ks10-crackshot').sp.run.state === 'finished' && close(R('ks10-crackshot').sp.run.time, 2000), '10 KS Crackshot: ten Crackshot kills (victimDmgType 6) finish it');
+        assert(R('ks5-nosec').sp.run.state === 'finished' && R('ks5-sec').void === 'weapon', 'the same kills count for No Secondary and end Only Secondaries');
+        L.die(4000);
+
+        // Secondaries = pistol, grenade, melee.
+        spawnAt(5000);
+        [3, 8, 9, 3, 8].forEach((d, i) => k(5100 + 100 * i, d, i + 1));
+        assert(R('ks5-sec').sp.run.state === 'finished' && R('ks5-nosec').void === 'weapon' && R('ks10-crackshot').void === 'weapon',
+            'pistol + grenade + melee finish Only Secondaries, end No Secondary and Crackshot Only');
+        L.die(6000);
+
+        // No Secondary: switching to the pistol at all ends it.
+        spawnAt(7000);
+        k(7100, 0, 1);
+        at(7200, { pos: [10, 1.05, 10], hp: 100, slot: 1, streaks: 0 });
+        assert(R('ks5-nosec').void === 'pistol' && !R('ks5').void && R('ks5-nosec').sp.run.state === 'stopped', 'No Secondary ends when the pistol comes out; plain 5 KS carries on');
+        L.die(7300);
+
+        // Without Moving: settling onto the floor is fine; a jump ends it.
+        spawnAt(8000, [10, 1.05, 10]);
+        at(8100, { pos: [10, 1.02, 10], hp: 100, slot: 0, streaks: 0 });
+        at(8300, { pos: [10, 1.001, 10], hp: 100, slot: 0, streaks: 0 });
+        at(9000, { pos: [10, 1.001, 10], hp: 100, slot: 0, streaks: 0 });
+        k(9100, 0, 1); k(9200, 0, 2);
+        assert(!R('hks-still').void && R('hks-still').count === 2, 'Without Moving: settling at spawn is not moving; kills count');
+        at(9300, { pos: [10, 1.2, 10], hp: 100, slot: 0, streaks: 0 });
+        k(9400, 0, 3);
+        assert(R('hks-still').void === 'moved' && R('hks-still').count === 2 && R('hks-still').st.best >= 2, 'a jump ends it; the streak stays at 2');
+        assert(R('hks-nodmg').count === 3, 'Without Taking Damage counted all three');
+        at(9500, { pos: [10, 1.2, 10], hp: 70, slot: 0, streaks: 0 });
+        k(9600, 0, 4);
+        assert(R('hks-nodmg').void === 'hit' && R('hks-nodmg').count === 3, 'losing health ends Without Taking Damage');
+        L.die(9700);
+        spawnAt(10000);
+        at(10100, { pos: [10, 1.05, 10], hp: 100, slot: 0, streaks: 0 }, [{ t: 'hitMe' }]);
+        assert(R('hks-nodmg').void === 'hit', 'a hit (e.g. on the shield) ends it too');
+        L.die(10200);
+
+        // With the Spatula: only kills while carrying; a new carry starts over.
+        L.setGame({ gameType: 2 });
+        spawnAt(11000);
+        k(11100, 0, 1);
+        L.frame(11200, [{ t: 'meta', kind: 'spatula', holder: 12, controlledByTeam: 1 }]);
+        k(11300, 0, 2); k(11400, 0, 3); k(11500, 0, 4);
+        L.frame(11600, [{ t: 'meta', kind: 'spatula', holder: 255, controlledByTeam: 1 }]);
+        k(11700, 0, 5);
+        L.frame(11800, [{ t: 'meta', kind: 'spatula', holder: 12, controlledByTeam: 1 }]);
+        k(11900, 0, 6);
+        assert(R('hks-spatula').st.best === 3 && R('hks-spatula').count === 1, 'Spatula: 3 kills in the first carry, the next carry starts over');
+        assert(R('hks-cts').on && R('hks-cts').count === 6, 'Highest KS CTS counts in CTS games');
+        L.die(12000);
+        L.setGame({ gameType: 0 });
+        spawnAt(13000);
+        assert(!R('hks-cts').on, '…and not in FFA');
+
+        // Power-ups: Egg Breaker on for 3.000 s; Mini Egg still on when we die.
+        at(13500, { pos: [10, 1.05, 10], hp: 100, slot: 0, streaks: 2 });
+        L.pub.render();
+        assert(L.env.rows().find(r => r.name === 'Eggbreaker').time === '0.000', 'the Egg Breaker row starts timing');
+        at(16500, { pos: [10, 1.05, 10], hp: 100, slot: 0, streaks: 32 });
+        assert(close(R('pu-eggbreaker').st.best, 3000) && R('pu-mini').active === 16500, 'Egg Breaker lasted 3.000; Mini Egg started');
+        L.die(18000);
+        assert(close(R('pu-mini').st.best, 1500), 'dying ends the Mini Egg streak (1.500)');
+
+        const lv = L.lives();
+        const voided = lv.find(x => x.voids && x.voids['ks5-nosec'] && x.voids['ks5-nosec'][1] === 'pistol');
+        assert(voided && lv.some(x => x.powerups && x.powerups.some(p => p[0] === 'eggBreaker' && p[2] === 3000)), 'life logs keep why records ended and the power-up times');
+        L.pub.render();
+        assert(L.env.rows().length === all.length, `every tracked record has a row (${L.env.rows().length})`);
     }
 
     done();

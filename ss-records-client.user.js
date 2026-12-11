@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records Client
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      3.2.0
+// @version      3.3.0
 // @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
 // @match        https://shellshock.io/*
 // @match        https://shellgame.me/*
@@ -60,7 +60,7 @@
 (() => {
     'use strict';
 
-    const VERSION = '3.2.0';
+    const VERSION = '3.3.0';
     const TAG = '[SS Records]';
     const log = (...a) => console.log(TAG, ...a);
     const warned = new Set();
@@ -870,9 +870,30 @@
         oneShot: { unit: 'score', more: true },
     };
     const UNIT_LABEL = { time: 'Time', streak: 'Streak', score: 'Score' };
-    const SECONDARY = 3;      // damage type of the pistol, the only secondary weapon
-    // What this version can measure in public games (the rest show, with Track greyed out).
-    const canTrack = d => (d.kind === 'killstreak' || d.kind === 'highestStreak') && d.weapons === 'any' && !d.condition;
+    // Kill weapons by damage type (killed event `victimDmgType`): 0 Egg47, 1 Scrambler,
+    // 2 Free Ranger, 3 Pistol, 4 RPEGG, 5 Whipper, 6 Crackshot, 7 Trihard, 8 Grenade, 9 Melee.
+    // "Secondaries" (records department rule): pistol, grenades and melee.
+    const SECONDARIES = [3, 8, 9];
+    const PISTOL_SLOT = 1;                            // hud.slot: 0 primary, 1 secondary (pistol)
+    const POWERUP_BITS = { eggBreaker: 2, miniEgg: 32 };   // hud.streaks bits (32 = the shrink power-up)
+    const CONDITIONS = ['noMove', 'spatula', 'noDamage'];
+    function weaponAllowed(rule, dmg) {
+        if (rule === 'any') return true;
+        if (rule === 'noSecondary') return !SECONDARIES.includes(dmg);
+        if (rule === 'secondaryOnly') return SECONDARIES.includes(dmg);
+        return Array.isArray(rule) && rule.includes(dmg);
+    }
+    // How a record is followed: 'track' (public panel, Track box), 'offline' (the parkour
+    // timer; no Track box), 'video' (verified from video only; not measured), 'soon'.
+    function trackMode(d) {
+        if (d.kind === 'killstreak' && d.weapons) return 'track';
+        if (d.kind === 'highestStreak' && d.weapons && (!d.condition || CONDITIONS.includes(d.condition))) return 'track';
+        if (d.kind === 'powerup' && d.powerup in POWERUP_BITS) return 'track';
+        if (d.kind === 'parkour' || d.kind === 'parkourAvg') return 'offline';
+        if (d.kind === 'ctsScore' || d.kind === 'oneShot') return 'video';
+        return 'soon';
+    }
+    const canTrack = d => trackMode(d) === 'track';
 
     // records.json → a checked list of record definitions (bad entries are skipped; a kind
     // this version doesn't know is still listed, just not tracked). Reads format 1 too.
@@ -901,7 +922,7 @@
                 label: str(r.label, 30) || (kind === 'killstreak' && weapons === 'any' ? `${kills} Killstreak` : name),
                 category: str(r.category, 80) || 'Records',
                 kills: kind === 'killstreak' ? kills : null,
-                weapons,
+                weapons: weapons && (weapons === 'any' || typeof weapons === 'string' || weapons.length) ? weapons : null,
                 modes: ints(m.modes, 20),
                 condition: str(m.condition, 30),
                 map: str(m.map, 40),
@@ -962,6 +983,9 @@
     }
     window.addEventListener('storage', e => { if (e.key === PREF_TRACKED) trackedCache = null; });
 
+    // Parkour "N completions in a row" averages, per map: { best: ms }.
+    const avgKey = (runs, map) => `ssrAvg${runs}:${map}`;
+
     // Your PB for a record, from what's saved (null = none yet / not measured).
     function pbFor(def) {
         if (def.kind === 'parkour') {
@@ -969,9 +993,13 @@
             const t = st && Array.isArray(st.pb) ? st.pb[st.pb.length - 1] : null;
             return typeof t === 'number' ? t : null;
         }
+        if (def.kind === 'parkourAvg') {
+            const st = def.map && def.runs ? loadJSON(avgKey(def.runs, def.map), null) : null;
+            return st && typeof st.best === 'number' ? st.best : null;
+        }
         const st = loadJSON(REC_PREFIX + def.id, null);
         if (!st) return null;
-        if (def.kind === 'highestStreak') return typeof st.best === 'number' ? st.best : null;
+        if (def.kind === 'highestStreak' || def.kind === 'powerup') return typeof st.best === 'number' ? st.best : null;
         if (def.kind === 'killstreak') return Array.isArray(st.pb) && typeof st.pb[0] === 'number' ? st.pb[0] : null;
         return null;
     }
@@ -1184,7 +1212,8 @@
     }
 
     // LiveSplit-style panel: segment | delta vs PB (or best segment) | split time.
-    // p: { sp: SplitSet, title, place(el), hint, practice, timer, onReset, resetLabel }
+    // p: { sp: SplitSet, title, place(el), hint, practice, timer, onReset, resetLabel,
+    //      extra: [{ label, value, cls?, title? }] (more footer lines) }
     function renderPanel(p) {
         if (!document.body) return;
         addStyle('ssoPanelStyle', PANEL_CSS);
@@ -1263,6 +1292,7 @@
             (p.timer ? `<div class="sso-timer${timerCls}">${fmtSplit(live)}</div>` : '') +
             `<div class="sso-foot"><span>Sum of Best</span><span>${sob}</span></div>` +
             `<div class="sso-foot"><span>Personal Best</span><span>${pb ? fmtSplit(pb[pb.length - 1]) : '-'}</span></div>` +
+            (p.extra || []).map(x => `<div class="sso-foot"${x.title ? ` title="${esc(x.title)}"` : ''}><span>${esc(x.label)}</span><span class="${x.cls || ''}">${esc(x.value)}</span></div>`).join('') +
             `<div class="sso-foot sso-small"><span>${esc(p.hint)} · ${st.completed}/${st.attempts} finished</span>` +
             `<span class="sso-reset" title="${esc(p.resetLabel || 'Reset these splits')}">reset</span></div>`;
     }
@@ -1511,6 +1541,7 @@
         #ssr_wr .ssr-wr-head .ss_checkbox { flex: none; margin: 0; min-height: 1.9em; line-height: 1.9em; color: #fff; font-weight: 700; }
         #ssr_wr .ssr-wr-head .ss_checkbox input[disabled] ~ .checkmark { background-color: rgba(255, 255, 255, .35); }
         #ssr_wr .ssr-wr-soon { opacity: .6; cursor: not-allowed; }
+        #ssr_wr .ssr-wr-tag { flex: none; font-size: .8em; font-weight: 700; padding: .15em .6em; border-radius: 1em; background: rgba(255, 255, 255, .2); white-space: nowrap; }
         #ssr_wr .ssr-wr-row { display: flex; justify-content: space-between; align-items: baseline; gap: .8em; padding: .12em 0; }
         #ssr_wr .ssr-wr-row > span { opacity: .8; }
         #ssr_wr .ssr-wr-row > b { font-weight: 700; text-align: right; overflow-wrap: anywhere; }
@@ -1561,9 +1592,11 @@
                     const wr = def.value, pb = pbFor(def);
                     const beat = pb !== null && wr !== null && (def.more ? pb > wr : pb < wr);
                     const show = (v, none) => v === null ? none : def.unit === 'time' ? fmtLong(v) : String(v);
-                    const can = canTrack(def);
-                    const track = can
+                    const mode = trackMode(def);
+                    const track = mode === 'track'
                         ? `<label class="ss_checkbox label">Track<input type="checkbox" data-id="${esc(def.id)}"${tracked.includes(def.id) ? ' checked' : ''}><span class="checkmark"></span></label>`
+                        : mode === 'offline' ? '<span class="ssr-wr-tag" title="Measured by the offline parkour timer">Offline timer</span>'
+                        : mode === 'video' ? '<span class="ssr-wr-tag" title="Verified from video only; the client doesn\'t measure it">Video only</span>'
                         : `<label class="ss_checkbox label ssr-wr-soon" title="Tracking for this record is coming soon">Track<input type="checkbox" disabled><span class="checkmark"></span></label>`;
                     html +=
                         `<div class="ssr-wr-card bg_blue3 roundme_lg text_white">` +
@@ -1571,7 +1604,7 @@
                         `<div class="ssr-wr-row"><span>Holder</span><b>${esc(def.holder ?? 'N/A')}</b></div>` +
                         `<div class="ssr-wr-row"><span>${UNIT_LABEL[def.unit]}</span><b>${esc(show(wr, 'N/A'))}</b></div>` +
                         `<div class="ssr-wr-row"><span>Version</span><b>${esc(def.version ?? 'N/A')}</b></div>` +
-                        `<div class="ssr-wr-row ssr-wr-pb"><span>PB</span><b${beat ? ' class="ssr-wr-beat" title="Better than the world record!"' : ''}>${esc(show(pb, '-'))}</b></div></div>`;
+                        (mode === 'video' ? '' : `<div class="ssr-wr-row ssr-wr-pb"><span>PB</span><b${beat ? ' class="ssr-wr-beat" title="Better than the world record!"' : ''}>${esc(show(pb, '-'))}</b></div>`) + '</div>';
                 }
                 html += '</div></section>';
             }
@@ -1887,6 +1920,7 @@
         // --- Run timer & splits ------------------------------------------------
         const pk = window.__ssrParkour = {
             setupDone: false,
+            chain: [],          // times of the real runs finished in a row (for "average of N")
             route: null,        // { face, zones, names }
             finish: null,
             sp: null,           // SplitSet
@@ -1913,6 +1947,7 @@
             onRespawn(hud) {
                 if (!this.setup()) return;
                 this.abandon('respawn');
+                if (this.practice) this.chain = [];        // a practice run breaks "in a row"
                 const pos = hud && Array.isArray(hud.pos) ? hud.pos : null;
                 // Plane splits already behind a practice spawn are skipped up front.
                 const zones = this.route.zones;
@@ -1939,6 +1974,7 @@
                 const r = this.sp && this.sp.run;
                 if (!r || r.state === 'finished') return;
                 if (r.state === 'running' && r.log) this.saveLog(r, why);
+                if (r.state === 'running' && !r.practice) this.chain = [];   // an unfinished run breaks "in a row"
                 this.sp.abandon();
                 this.render();
             },
@@ -2019,13 +2055,38 @@
                 log(`run finished${r.practice ? ' (practice)' : ''}: ${fmtTime(r.time)} (${r.ticks} ticks)`,
                     r.splits.map((t, i) => `${names[i]} ${t === null ? '-' : fmtSplit(t)}`).join(' | '));
                 if (res.practice) { toast(`Practice – ${fmtTime(r.time)}`); return; }
+                let msg;
                 if (res.pb) {
                     this.sp.store.pbLog = r.log;
                     this.sp.save();
-                    toast(res.old !== null ? `New PB! ${fmtTime(r.time)} (−${fmtSplit(res.old - r.time)})` : `First PB: ${fmtTime(r.time)}`);
+                    msg = res.old !== null ? `New PB! ${fmtTime(r.time)} (−${fmtSplit(res.old - r.time)})` : `First PB: ${fmtTime(r.time)}`;
                 } else {
-                    toast(`Finished – ${fmtTime(r.time)}`);
+                    msg = `Finished – ${fmtTime(r.time)}`;
                 }
+                // Averages of N completions in a row.
+                this.chain.push(r.time);
+                if (this.chain.length > 20) this.chain.shift();
+                for (const n of this.avgRuns()) {
+                    const avg = this.chainAvg(n);
+                    if (avg === null) continue;
+                    const st = loadJSON(avgKey(n, file), null) || { best: null };
+                    if (st.best === null || avg < st.best) {
+                        saveJSON(avgKey(n, file), { best: avg, runs: this.chain.slice(-n), when: Date.now(), v: VERSION });
+                        msg += ` · New avg of ${n}: ${fmtTime(avg)}`;
+                    } else msg += ` · Avg of ${n}: ${fmtTime(avg)}`;
+                }
+                toast(msg);
+                this.render();
+            },
+
+            // "N completions in a row" records for this map (records.json), e.g. [3].
+            avgRuns() {
+                const set = new Set(records.defs.filter(d => d.kind === 'parkourAvg' && d.map === file && d.runs).map(d => d.runs));
+                return [...set].sort((a, b) => a - b);
+            },
+            chainAvg(n) {
+                if (this.chain.length < n) return null;
+                return this.chain.slice(-n).reduce((a, b) => a + b, 0) / n;
             },
 
             // Reset Run / F6: back to the start with a fresh run, without pausing.
@@ -2090,6 +2151,15 @@
                     title: this.mapName,
                     practice: r && r.practice ? `PRACTICE – ${bindLabel('home')} for real start` : (this.practice ? `Practice spawn set – ${bindLabel('reset')} to use it` : ''),
                     hint: `${bindLabel('bestView')} ${pref(PREF_BEST_VIEW, false) ? 'PB' : 'best segs'} · ${bindLabel('panel')} hide`,
+                    extra: this.avgRuns().map(n => {
+                        const best = (loadJSON(avgKey(n, file), null) || {}).best ?? null, avg = this.chainAvg(n);
+                        return {
+                            label: `Avg of ${n} in a row`,
+                            value: avg !== null ? fmtSplit(avg) : `${this.chain.length}/${n}`,
+                            cls: avg !== null && best !== null && avg <= best ? 'gold' : '',
+                            title: `Best average of ${n}: ${best !== null ? fmtSplit(best) : '-'}`,
+                        };
+                    }),
                     resetLabel: "Reset this map's splits",
                     onReset: () => { if (confirm(`Reset PB, best segments and attempts for ${this.mapName}?`)) this.resetSplits(); },
                     place: el => {
@@ -2106,7 +2176,7 @@
                 });
             },
         };
-        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows, savedBinds };
+        window.__ssr = { VERSION, eng, pk, SplitSet, crossing, computeFinish, visibleRows, savedBinds, pbFor, records };
 
         // Draw 00:00.000 and the splits as soon as the game screen exists, and keep the panel
         // in place between runs (during a run it redraws every tick).
@@ -2170,23 +2240,27 @@
             game: null,         // hud.game: { gameType, mapIdx, private, … }
             lastFrameAt: -1e9,
             life: null,         // the current life's log
-            // Every record is measured in every life (PBs build up whether or not it's
-            // tracked); the panel shows only the tracked ones.
-            //   killstreak:    a one-split SplitSet, its time = the life's Nth kill
-            //   highestStreak: { best, attempts }, the most kills in one life
+            // Every trackable record is measured in every life (PBs build up whether or not
+            // it's tracked); the panel shows only the tracked ones.
+            //   killstreak:    a one-split SplitSet; its time = the life's Nth allowed kill
+            //   highestStreak: { best, attempts } + this life's count
+            //   powerup:       { best } (ms) + the running activation
+            // A record's attempt ends ("void") when its rule is broken, until the next spawn.
             recs: [],
+
+            makeRec(def) {
+                const key = REC_PREFIX + def.id;
+                if (def.kind === 'killstreak') return { def, key, sp: new SplitSet(key, [def.id], true), on: false, void: null, count: 0 };
+                const st = loadJSON(key, null);
+                return { def, key, st: st && typeof st === 'object' ? st : { best: null, attempts: 0 }, on: false, void: null, count: 0, lifeBest: false, active: null, last: null };
+            },
 
             setRecords(defs) {
                 const old = new Map(this.recs.map(r => [r.def.id, r]));
                 this.recs = defs.filter(canTrack).map(def => {
                     const o = old.get(def.id);
                     if (o && o.def.kind === def.kind && o.def.kills === def.kills) { o.def = def; return o; }
-                    const key = REC_PREFIX + def.id;
-                    if (def.kind === 'highestStreak') {
-                        const st = loadJSON(key, null);
-                        return { def, key, st: st && typeof st === 'object' ? st : { best: null, attempts: 0 }, on: false, lifeBest: false };
-                    }
-                    return { def, key, sp: new SplitSet(key, [def.id], true), on: false };
+                    return this.makeRec(def);
                 });
             },
 
@@ -2202,14 +2276,17 @@
                 }
                 this.active = true;
                 this.game = g;
+                if (this.life && !this.life.end) this.onHud(t, hud);
                 if (d[3] && d[3] !== '[]') {
                     let list = [];
                     try { list = JSON.parse(d[3]); } catch {}
                     for (const e of list) {
                         if (!e) continue;
-                        if (e.t === 'respawned' && e.me) this.onSpawn(t);
+                        if (e.t === 'respawned' && e.me) this.onSpawn(t, hud);
                         else if (e.t === 'killed' && e.isMeVictim) this.endLife(t, 'died');
                         else if (e.t === 'killed' && e.isMeKiller) this.onKill(t, e);
+                        else if (e.t === 'hitMe') this.breakRule(t, r => r.def.condition === 'noDamage', 'hit');
+                        else if (e.t === 'meta' && e.kind === 'spatula') this.onSpatula(t, e);
                         else if (e.t === 'ping' && this.life && !this.life.end && typeof e.ms === 'number') this.life.pings.push(Math.round(e.ms));
                     }
                 }
@@ -2220,7 +2297,7 @@
                 }
             },
 
-            onSpawn(t) {
+            onSpawn(t, hud) {
                 this.endLife(t, 'respawned');
                 const g = this.game || {};
                 const maps = window.vueData && vueData.maps;
@@ -2228,33 +2305,125 @@
                     v: VERSION, kind: 'life', when: Date.now(), clock: clock.id,
                     mode: g.gameType, mapIdx: g.mapIdx, map: maps && maps[g.mapIdx] ? maps[g.mapIdx].name : null,
                     spawnT: t, kills: [], pings: [], end: null, seenInPlay: false,
+                    voids: {}, powerups: [],
+                    // live state (not saved)
+                    me: hud && hud.me, base: null, baseAt: 0, hp: null, carrying: false,
                 };
                 for (const rec of this.recs) {
-                    rec.on = !rec.def.modes || rec.def.modes.includes(g.gameType);
+                    const def = rec.def;
+                    rec.on = !def.modes || def.modes.includes(g.gameType);
+                    rec.void = null;
+                    rec.count = 0;
                     if (!rec.on) continue;
                     if (rec.sp) rec.sp.start(false, { log: this.life });
-                    else { rec.st.attempts = (rec.st.attempts || 0) + 1; rec.lifeBest = false; rec.log = this.life; saveJSON(rec.key, rec.st); }
+                    else if (def.kind === 'highestStreak') {
+                        rec.st.attempts = (rec.st.attempts || 0) + 1;
+                        rec.lifeBest = false;
+                        rec.log = this.life;
+                        saveJSON(rec.key, rec.st);
+                    } else { rec.active = null; rec.last = null; rec.lifeBest = false; rec.log = this.life; }
                 }
                 this.render();
+            },
+
+            // Our own HUD each frame: movement, health, weapon slot, power-ups.
+            onHud(t, hud) {
+                const life = this.life;
+                if (hud.me !== undefined && hud.me !== null) life.me = hud.me;
+                // Without Moving: the egg may settle straight down onto the floor in its first
+                // half second; after that any change of position counts as moving.
+                const p = Array.isArray(hud.pos) ? hud.pos : null;
+                if (p && hud.inPlay) {
+                    const b = life.base;
+                    if (!b) { life.base = p.slice(); life.baseAt = t; }
+                    else {
+                        const eps = 0.005;
+                        const same = Math.abs(p[0] - b[0]) <= eps && Math.abs(p[2] - b[2]) <= eps;
+                        if (same && p[1] <= b[1] + eps && t - life.baseAt < 600) life.base = p.slice();
+                        else if (!same || Math.abs(p[1] - b[1]) > eps) this.breakRule(t, r => r.def.condition === 'noMove', 'moved');
+                    }
+                }
+                // Without Taking Damage: health going down (a hit, a fall); "hitMe" events too.
+                if (typeof hud.hp === 'number') {
+                    if (life.hp !== null && hud.hp < life.hp) this.breakRule(t, r => r.def.condition === 'noDamage', 'hit');
+                    life.hp = hud.hp;
+                }
+                // Without Secondaries: holding the pistol at all ends it.
+                if (hud.slot === PISTOL_SLOT) this.breakRule(t, r => r.def.weapons === 'noSecondary', 'pistol');
+                // Power-up streaks: how long each stays on.
+                if (typeof hud.streaks === 'number') {
+                    for (const rec of this.recs) {
+                        if (rec.def.kind !== 'powerup' || !rec.on) continue;
+                        const on = (hud.streaks & POWERUP_BITS[rec.def.powerup]) !== 0;
+                        if (on && rec.active === null) rec.active = t;
+                        else if (!on && rec.active !== null) this.closePowerup(rec, t);
+                    }
+                }
+            },
+
+            // A record's rule is broken: its attempt ends for this life.
+            breakRule(t, match, why) {
+                const life = this.life;
+                if (!life || life.end) return;
+                for (const rec of this.recs) {
+                    if (!rec.on || rec.void || !match(rec)) continue;
+                    rec.void = why;
+                    life.voids[rec.def.id] = [round1(t - life.spawnT), why];
+                    const r = rec.sp && rec.sp.run;
+                    if (r && r.state === 'running') { r.time = t - life.spawnT; r.voided = why; rec.sp.stop(); }
+                }
+            },
+
+            onSpatula(t, e) {
+                const life = this.life;
+                if (!life || life.end) return;
+                const carrying = life.me !== null && life.me !== undefined && e.holder === life.me;
+                if (life.carrying && !carrying) {
+                    // A carry ended: the spatula streak starts over with the next one.
+                    for (const rec of this.recs) if (rec.on && rec.def.condition === 'spatula') rec.count = 0;
+                }
+                life.carrying = carrying;
+            },
+
+            closePowerup(rec, t) {
+                const dur = t - rec.active;
+                const life = this.life;
+                if (life) life.powerups.push([rec.def.powerup, round1(rec.active - life.spawnT), round1(dur)]);
+                rec.active = null;
+                rec.last = dur;
+                if (rec.st.best === null || rec.st.best === undefined || dur > rec.st.best) {
+                    const old = rec.st.best;
+                    rec.st.best = dur;
+                    rec.lifeBest = true;
+                    saveJSON(rec.key, rec.st);
+                    toast(`${rec.def.name}: ${fmtTime(dur)}${old !== null && old !== undefined ? ' – New PB!' : ' – First PB!'}`);
+                }
             },
 
             onKill(t, e) {
                 const life = this.life;
                 if (!life || life.end) return;      // after our death: doesn't count
                 const time = t - life.spawnT;
-                life.kills.push([round1(time), e.killerStreak, e.killerDmgType]);
-                const n = life.kills.length;
+                const dmg = typeof e.victimDmgType === 'number' ? e.victimDmgType : e.killerDmgType;
+                life.kills.push([round1(time), e.killerStreak, dmg]);
                 for (const rec of this.recs) {
-                    if (!rec.on) continue;
-                    if (!rec.sp) {
-                        if (rec.st.best === null || rec.st.best === undefined || n > rec.st.best) { rec.st.best = n; rec.lifeBest = true; saveJSON(rec.key, rec.st); }
+                    if (!rec.on || rec.void) continue;
+                    const def = rec.def;
+                    if (def.kind === 'powerup') continue;
+                    if (!weaponAllowed(def.weapons, dmg)) { this.breakRule(t, r => r === rec, 'weapon'); continue; }
+                    if (def.kind === 'highestStreak') {
+                        if (def.condition === 'spatula' && !life.carrying) continue;
+                        rec.count++;
+                        if (rec.st.best === null || rec.st.best === undefined || rec.count > rec.st.best) { rec.st.best = rec.count; rec.lifeBest = true; saveJSON(rec.key, rec.st); }
                         continue;
                     }
-                    if (rec.sp.run.state !== 'running' || n !== rec.def.kills) continue;
+                    // killstreak
+                    rec.count++;
+                    if (rec.sp.run.state !== 'running' || rec.count !== def.kills) continue;
                     const res = rec.sp.finish(time);
                     rec.sp.run.oldPb = res.old;
-                    if (res.pb) { const { seenInPlay, spawnT, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice(0, n) }; rec.sp.save(); }
-                    toast(`${rec.def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
+                    if (res.pb) { const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice() }; rec.sp.save(); }
+                    toast(`${def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
                 }
                 this.render();
             },
@@ -2264,19 +2433,22 @@
                 if (!life || life.end) return;
                 life.end = [round1(t - life.spawnT), why];
                 for (const rec of this.recs) {
-                    const r = rec.on && rec.sp && rec.sp.run;
+                    if (!rec.on) continue;
+                    const r = rec.sp && rec.sp.run;
                     if (r && r.state === 'running') { r.time = t - life.spawnT; rec.sp.stop(); }
+                    if (rec.def.kind === 'powerup' && rec.active !== null) this.closePowerup(rec, t);
                 }
-                const { seenInPlay, spawnT, ...saved } = life;
+                const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...saved } = life;
                 appendRun('public', saved);
                 this.render();
             },
 
             visible() { return this.active && clock.now() - this.lastFrameAt < 2000; },
 
-            // Tracked records, one row each: name | vs PB | time. In a life, a record's time
-            // runs until its Nth kill and then stops; the big timer is the life itself and runs
-            // until it ends. Between lives each row shows its PB. Nothing tracked: no panel.
+            // Tracked records, one row each: name | vs PB | value. In a life a fastest-
+            // killstreak row runs until its Nth kill and then stops, a highest-streak row
+            // counts kills, a power-up row times the power-up; the big timer is the life
+            // itself. A row whose rule broke shows ✗. Between lives rows show PBs.
             shownRecs() {
                 const ids = trackedIds();
                 return this.recs.filter(r => ids.includes(r.def.id));
@@ -2308,17 +2480,22 @@
                 if (el.style.display) return;
                 this.place(el);
 
+                const now = clock.now();
+                const tick = ms => Math.floor(ms / TICK_MS + 1e-9) * TICK_MS;
                 const life = this.life, alive = !!life && !life.end;
-                // While running, the clock counts up in whole game ticks (33.3 ms) like the
+                // While running, clocks count up in whole game ticks (33.3 ms) like the
                 // offline timer; recorded times stay exact.
-                const lifeTime = !life ? 0 : alive ? Math.floor((clock.now() - life.spawnT) / TICK_MS + 1e-9) * TICK_MS : life.end[0];
+                const lifeTime = !life ? 0 : alive ? tick(now - life.spawnT) : life.end[0];
                 const kills = life ? life.kills.length : 0;
+                const VOID = { weapon: 'wrong weapon', pistol: 'switched to the pistol', moved: 'moved', hit: 'took damage' };
                 let rows = '', att = 0;
                 for (const rec of recs) {
+                    const def = rec.def, mine = !!life && rec.on && (rec.sp ? rec.sp.run && rec.sp.run.log === life : rec.log === life);
                     let delta = '', dcls = '', time, tcls = '', row = '', title;
-                    if (rec.sp) {
+                    if (rec.void && mine) { delta = '✗'; dcls = 'behind-lose'; }
+                    if (def.kind === 'killstreak') {
                         const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
-                        const r = rec.sp.run && life && rec.sp.run.log === life ? rec.sp.run : null;
+                        const r = mine ? rec.sp.run : null;
                         att = Math.max(att, st.attempts);
                         title = `PB ${pb !== null ? fmtSplit(pb) : '-'} · ${st.completed}/${st.attempts} lives`;
                         if (r && r.state === 'finished') {
@@ -2329,25 +2506,44 @@
                             row = ' sso-cur';
                             time = fmtSplit(lifeTime);
                             if (pb !== null) { delta = fmtDelta(lifeTime - pb); dcls = lifeTime < pb ? 'ahead-lose' : 'behind-lose'; }
+                        } else if (r && r.voided) {
+                            time = fmtSplit(r.time);
+                            tcls = 'sso-pb';
                         } else {
                             time = pb !== null ? fmtSplit(pb) : '-';
                             tcls = 'sso-pb';
                         }
-                    } else {
-                        // 'highest': this life's kills while alive, else the best.
+                    } else if (def.kind === 'highestStreak') {
                         const best = rec.st.best ?? null;
                         att = Math.max(att, rec.st.attempts || 0);
                         title = `Best ${best ?? '-'} · ${rec.st.attempts || 0} lives`;
-                        if (life && rec.on && rec.log === life && (alive || rec.lifeBest)) {
-                            row = alive ? ' sso-cur' : '';
-                            time = String(kills);
-                            tcls = rec.lifeBest ? 'gold' : '';
+                        if (mine && (alive || rec.lifeBest || rec.void)) {
+                            row = alive && !rec.void ? ' sso-cur' : '';
+                            time = String(rec.count);
+                            tcls = rec.lifeBest ? 'gold' : rec.void ? 'sso-pb' : '';
                         } else {
                             time = best !== null ? String(best) : '-';
                             tcls = 'sso-pb';
                         }
+                    } else {
+                        // power-up streak
+                        const best = rec.st.best ?? null;
+                        title = `Best ${best !== null ? fmtSplit(best) : '-'}`;
+                        if (mine && rec.active !== null && alive) {
+                            row = ' sso-cur';
+                            const dur = tick(now - rec.active);
+                            time = fmtSplit(dur);
+                            if (best !== null) { delta = fmtDelta(dur - best); dcls = dur > best ? 'gold' : 'ahead-lose'; }
+                        } else if (mine && rec.last !== null) {
+                            time = fmtSplit(rec.last);
+                            tcls = rec.lifeBest ? 'gold' : '';
+                        } else {
+                            time = best !== null ? fmtSplit(best) : '-';
+                            tcls = 'sso-pb';
+                        }
                     }
-                    rows += `<div class="sso-row${row}" title="${esc(title)}"><span class="sso-n">${esc(rec.def.label)}</span>` +
+                    if (rec.void && mine) title += ` · ended: ${VOID[rec.void] || rec.void}`;
+                    rows += `<div class="sso-row${row}" title="${esc(title)}"><span class="sso-n">${esc(def.label)}</span>` +
                         `<span class="sso-d ${dcls}">${delta}</span><span class="sso-t ${tcls}">${time}</span></div>`;
                 }
                 el.innerHTML =

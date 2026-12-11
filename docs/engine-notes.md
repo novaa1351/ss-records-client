@@ -321,3 +321,15 @@ coordinate system is very likely unchanged. Hitbox size and HUD position semanti
   and `.profile-page-content.ssr-wr-open` hides the stats.
 - The game's checkbox: `<label class="ss_checkbox label">text<input type="checkbox"><span class="checkmark"></span></label>`.
 - records.json is fetched from raw.githubusercontent.com (CORS `*`; shellshock.io sends no CSP).
+
+## Record tracking (v3.3.0): fields used, and what's still to verify live
+
+| Need | Source | Status |
+| --- | --- | --- |
+| weapon of each kill | `killed.victimDmgType` (0 Egg47 … 7 Trihard, 8 Grenade, 9 Melee, 10 Fall; table `c` in shellshock.js; the page's own kill stats use `victimDmgType`) | inferred from the 2026-12-10 probe (our Crackshot kills had `victimDmgType: 6`) **[verify per weapon]** |
+| holding the pistol | `hud.slot === 1` (`k = {Primary: 0, Secondary: 1}`) | **[verify]** |
+| movement | `hud.pos` (our feet, per tick) vs where we settled after spawning (0.005 tolerance) | **[verify: no jitter while standing still online]** |
+| damage | `hitMe` events + `hud.hp` going down | **[verify: hitMe = we were hit]** |
+| carrying the spatula | `meta` events `{kind: 'spatula', holder}` vs `hud.me` (255 = nobody) | **[verify]** |
+| power-ups | `hud.streaks` bitmask: 1 Hard Boiled, 2 Egg Breaker, 4 Restock, 8 More Health, 16 Double Eggs, 32 shrink (Mini Egg) | bits from shellshock.js (`Te`/`Pe`) **[verify live]** |
+| game mode | `hud.game.gameType` (0 FFA, 1 Teams, 2 CTS, 3 KOTC; enum `r`) | confirmed FFA = 0 |
