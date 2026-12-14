@@ -102,6 +102,15 @@ const saved = (t, k = 'ssoSplits:parkour1') => JSON.parse(t.store[k]);
         env.fire('keydown', { key: 'F6', code: 'F6' });
         assert(!pk.practice && !pk.sp.run.practice && g.pos[0] === 16.5 && close(g.look[0], Math.PI / 2), 'F6 back to the real start + map facing');
 
+        // Despawning offline (out of play, mouse still captured) ends the run too.
+        g.walk([[16.5, 1.05, 3.5]]); frames(env, g, 200);
+        g.command(JSON.stringify({ t: 'removeFromPlay' }));     // what the despawn key does
+        frames(env, g, 100);
+        const runs1 = JSON.parse(store['ssrRuns:parkour1']);
+        assert(pk.sp.run === null && runs1[runs1.length - 1].result === 'left play', 'despawning ends (invalidates) the parkour run');
+        g.command(JSON.stringify({ t: 'respawn' }));
+        frames(env, g, 100);
+
         // Esc abandons and logs the run.
         g.walk([[16.5, 1.05, 3.5]]); frames(env, g, 200);
         env.document.pointerLockElement = null;

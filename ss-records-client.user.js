@@ -815,7 +815,7 @@
         #ssoSplits .sso-mode { color: #d8af1f; font-size: 11px; letter-spacing: .04em; }
         #ssoSplits .sso-practice { padding: 3px 10px; background: #5a3d00; color: #ffd27a; font-size: 12px; }
         #ssoSplits .sso-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 80px; padding: 3px 10px; border-top: 1px solid #1f1f1f; }
-        #ssoSplits .sso-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        #ssoSplits .sso-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--ssr-title-size, 13.5px); }
         /* Public panel: record names are long, so show them in full: a wider panel, a
            smaller font, wrapping onto a second line if needed, and the vs-PB column only
            as wide as what's in it. */
@@ -1235,6 +1235,7 @@
         }
         el._onReset = p.onReset;
         el.classList.toggle('sso-public', false);
+        if (el.style.setProperty) el.style.setProperty('--ssr-title-size', uiSettings().titleSize + 'px');
         el.style.display = pref(PREF_SPLITS, true) ? '' : 'none';
         if (el.style.display) return;
         try { p.place(el); } catch {}
@@ -1353,7 +1354,7 @@
     // "Arm Recorder" (F4, or the button in Settings) per session. Clips go to Downloads,
     // or are written as they record into a folder the player picked (File System Access),
     // with an optional run log (.json) beside each one.
-    // Split timer look (Settings → stopwatch tab): size of the record names on the public panel.
+    // Split timer look (Settings → stopwatch tab): size of the split / record names on both panels.
     const PREF_UI = 'ssrUi';
     const UI_DEFAULTS = { titleSize: 13.5 };
     const TITLE_SIZE = { min: 8, max: 28 };
@@ -1741,6 +1742,9 @@
         #settings_ssr .ssr-rec-grid .ss_select { width: 100%; max-width: 100%; min-width: 0; margin: 0; box-sizing: border-box; font-size: .9em; }
         #settings_ssr .ssr-rec-folder { grid-column: 2; display: flex; align-items: center; gap: .5em; min-width: 0; }
         #settings_ssr .ssr-rec-folder .ssr-note { margin: 0; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #settings_ssr .ssr-sub-opts { margin: -.2em 0 .7em 1.1em; padding-left: 1em; border-left: 3px solid rgba(255, 255, 255, .55); }
+        #settings_ssr .ssr-sub-opts .ssr-rec-grid { margin: .1em 0 .55em; }
+        #settings_ssr .ssr-sub-opts .ssr-note { margin-top: .4em; }
         #settings_ssr .ssr-rec-arm { display: flex; align-items: center; gap: .6em; flex-wrap: wrap; }
         #settings_ssr .ssr-rec-arm .ssr-note { margin: 0; }
         #settings_ssr .ssr-rec .ss_button { margin: 0; flex: none; }
@@ -1849,27 +1853,33 @@
             const body = document.querySelector('#settings_ssr .ssr-rec-body');
             const d = bindTab.recDraft;
             if (!body || !d) return;
-            if (!recorder.supported()) { body.innerHTML = '<p class="ssr-note text_blue8">Recording isn\'t supported in this browser.</p>'; return; }
+            const canRecord = recorder.supported();
             const box = (k, text) => `<label class="ss_checkbox label">${esc(text)}<input type="checkbox" data-k="${k}"${d[k] ? ' checked' : ''}><span class="checkmark"></span></label>`;
+            // Sub-settings show (indented) only under a main setting that's on.
+            const sub = html => `<div class="ssr-sub-opts">${html}</div>`;
             const folderOk = recorder.folderSupported();
-            body.innerHTML =
-                box('enabled', 'Auto-record tracked runs') +
-                box('onlyPB', 'Only save PB clips') +
-                box('log', 'Save run logs (.json), recording or not') +
-                box('logOnlyPB', 'Only save PB logs') +
+            const clips = canRecord && d.enabled, logs = d.log;
+            const saveTo = !(clips || logs) ? '' :
                 '<div class="ssr-rec-grid">' +
-                `<span class="label">Quality</span><select class="ss_select" data-k="quality">` +
-                Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select>' +
-                `<span class="label">Save to</span><select class="ss_select" data-k="target">` +
+                `<span class="label">${clips && logs ? 'Save to' : clips ? 'Save clips to' : 'Save logs to'}</span><select class="ss_select" data-k="target">` +
                 `<option value="downloads"${d.target !== 'folder' ? ' selected' : ''}>Downloads</option>` +
                 `<option value="folder"${d.target === 'folder' ? ' selected' : ''}${folderOk ? '' : ' disabled'}>${folderOk ? 'A folder…' : 'A folder (not supported)'}</option></select>` +
                 (folderOk ? '' : `<div class="ssr-rec-folder"><span class="ssr-note text_blue8" style="white-space:normal">${navigator.brave
                     ? 'Brave blocks this: open brave://flags/#file-system-access-api, set it to Enabled, then restart Brave.'
                     : 'This browser can\'t save to a chosen folder (Chrome and Edge can).'}</span></div>`) +
                 (d.target === 'folder' ? `<div class="ssr-rec-folder"><span class="ssr-note text_blue8" title="${esc(d.folderName || '')}">${esc(d.folderName || 'No folder chosen')}</span><button type="button" class="ss_button btn_sm btn_blue bevel_blue" data-act="folder">Choose…</button></div>` : '') +
-                '</div>' +
-                `<div class="ssr-rec-arm"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
-                '<p class="ssr-note text_blue8">Uses CPU: if the game slows down, use 720p. Idea: Sharkbucks\' Clip Recorder.</p>';
+                '</div>';
+            body.innerHTML =
+                (canRecord ? box('enabled', 'Auto-record tracked runs') : '<p class="ssr-note text_blue8">Recording isn\'t supported in this browser.</p>') +
+                (clips ? sub(
+                    box('onlyPB', 'Only save PBs') +
+                    '<div class="ssr-rec-grid"><span class="label">Quality</span><select class="ss_select" data-k="quality">' +
+                    Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select></div>' +
+                    `<div class="ssr-rec-arm"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
+                    '<p class="ssr-note text_blue8">Uses CPU: if the game slows down, use 720p. Idea: Sharkbucks\' Clip Recorder.</p>') : '') +
+                box('log', 'Save run logs (.json)') +
+                (logs ? sub(box('logOnlyPB', 'Only save PBs')) : '') +
+                saveTo;
             renderRecStatus();
         }
         function renderUi() {
@@ -1911,7 +1921,7 @@
             else d[k] = e.target.value;
             sound('ui_onchange');
             if (k === 'target' && d.target === 'folder' && !d.folderName) { pickFolder(); return; }
-            if (k === 'target') renderRec();
+            if (k === 'target' || k === 'enabled' || k === 'log') renderRec();   // shows / hides sub-settings
         }
         function onRecClick(e) {
             const act = e.target && e.target.dataset && e.target.dataset.act;
@@ -1946,7 +1956,7 @@
                 sec.className = 'settings-section settings-columns';
                 sec.innerHTML =
                     '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div>' +
-                    '<h3 class="h-short ssr-sub">Split Timer</h3><label class="ssr-ui-row"><span class="label">Record title size</span>' +
+                    '<h3 class="h-short ssr-sub">Split Timer</h3><label class="ssr-ui-row"><span class="label">Split name size</span>' +
                     `<input type="number" class="ssr-num" data-ui="titleSize" min="${TITLE_SIZE.min}" max="${TITLE_SIZE.max}" step="0.5"><span class="label">px</span></label>` +
                     '<p class="ssr-note text_blue8"><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play; the others work everywhere, and in the menus too on an F-key. ' +
                     'A key does one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>' +

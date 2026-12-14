@@ -74,7 +74,7 @@ In public games, a records panel appears at the top right, under the FPS/ping bo
 
 When a record's rule breaks, its row leaves the panel for the rest of that life (it can't count any more) and comes back at your next spawn.
 
-**Record title size:** Settings → the stopwatch tab → Split Timer sets the font size of the record names on the panel.
+**Split name size:** Settings → the stopwatch tab → Split Timer sets the font size of the record / split names on both split timers (public and offline).
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
 | Control (default) | Action |
@@ -131,15 +131,15 @@ The client can record your tracked runs by itself, with no OBS needed, and keep 
 - Turn it on in **Settings → the stopwatch tab → Recording → Auto-record tracked runs**. It's off by default because video encoding uses CPU.
 - Once each time you open the game, press **Arm Recorder** (**F4**) or the button in Settings, then allow **sharing this tab**. Arm before going fullscreen: the browser's prompt leaves fullscreen. Browsers never let a page record itself without asking. The tab title shows ⚪ while armed and 🔴 REC while recording.
 - **Public games:** recording starts when you click Play (so the spawn is in the clip) and stops when the life ends; despawning doesn't stop it. The clip is kept if a tracked record was completed (a fastest killstreak) or beaten (a highest streak or power-up PB); otherwise it's thrown away.
-- **Offline parkour:** each real run is recorded; finished runs are kept, and resets and Esc throw the clip away. Practice runs aren't recorded.
+- **Offline parkour:** each real run is recorded; finished runs are kept, and resets, Esc and despawning throw the clip away (they end the run). Practice runs aren't recorded.
 - Clips have a fixed size (720p or 1080p), so going fullscreen or resizing the window mid-clip is fine.
-- **Only save PB clips**, or every completion. **Quality:** 720p/30 (lighter) or 1080p/60. **Save to:** your Downloads folder, or a folder you choose (Chrome / Edge; in Brave, turn on `brave://flags/#file-system-access-api` first). With a folder, clips are written to disk as they record, which is better for long runs.
+- Ticking **Auto-record tracked runs** shows its options underneath: **Only save PBs** (otherwise every completion), **Quality** (720p/30, lighter, or 1080p/60) and **Arm recorder**. **Save to** (shown once recording or run logs are on): your Downloads folder, or a folder you choose (Chrome / Edge; in Brave, turn on `brave://flags/#file-system-access-api` first). With a folder, clips are written to disk as they record, which is better for long runs.
 
 Recording idea: Sharkbucks' *Clip Recorder* userscript.
 
 ## Run logs (.json)
 
-**Save run logs** (Settings → Recording) saves a `.json` run log whenever a tracked record is completed or beaten, recording or not (**Only save PB logs** to keep just PBs). With a clip, it's saved next to it under the same name. A run log has:
+**Save run logs (.json)** (Settings → Recording) saves a run log whenever a tracked record is completed or beaten, whether you're recording or not; its own **Only save PBs** option (shown underneath once it's ticked) keeps just PBs. With a clip, it's saved next to it under the same name. A run log has:
 
 - the client version, game mode, map and when the run started
 - what was completed, and every kill (time from spawn, weapon, the server's streak count) or every split (tick and time)
