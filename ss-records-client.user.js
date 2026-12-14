@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SS Records Client
 // @namespace    https://github.com/novaa1351/ss-records-client
-// @version      3.4.0
+// @version      3.5.0
 // @description  Shell Shockers records tools: lag-free offline parkour with a tick-accurate timer and LiveSplit-style splits, and a killstreak records panel for public games.
 // @match        https://shellshock.io/*
 // @match        https://shellgame.me/*
@@ -60,7 +60,7 @@
 (() => {
     'use strict';
 
-    const VERSION = '3.4.0';
+    const VERSION = '3.5.0';
     const TAG = '[SS Records]';
     const log = (...a) => console.log(TAG, ...a);
     const warned = new Set();
@@ -821,7 +821,7 @@
            as wide as what's in it. */
         #ssoSplits.sso-public { width: 320px; }
         #ssoSplits.sso-public .sso-row { grid-template-columns: minmax(0, 1fr) auto 70px; column-gap: 8px; align-items: center; }
-        #ssoSplits.sso-public .sso-n { white-space: normal; overflow: visible; text-overflow: clip; font-size: 13.5px; line-height: 1.15; }
+        #ssoSplits.sso-public .sso-n { white-space: normal; overflow: visible; text-overflow: clip; font-size: var(--ssr-title-size, 13.5px); line-height: 1.15; }
         #ssoSplits .sso-gap { border-top: 2px solid #555; }
         #ssoSplits .sso-cur { background: linear-gradient(#3373f4, #153574); }
         #ssoSplits .sso-d, #ssoSplits .sso-t { text-align: right; }
@@ -1337,6 +1337,7 @@
                     if (entry) setPref(PREF_ENABLED, !!entry.value);
                     if (bindTab.draft) saveBinds(bindTab.draft);   // Confirm saves our keybinds tab too
                     if (bindTab.recDraft) saveJSON(PREF_REC, bindTab.recDraft);   // …and its recording settings
+                    if (bindTab.uiDraft) saveJSON(PREF_UI, bindTab.uiDraft);       // …and the split timer look
                 } catch (e) { warn('applyUi', 'could not read our settings', e); }
                 return origApply.apply(this, arguments);
             };
@@ -1352,8 +1353,19 @@
     // "Arm Recorder" (F4, or the button in Settings) per session. Clips go to Downloads,
     // or are written as they record into a folder the player picked (File System Access),
     // with an optional run log (.json) beside each one.
+    // Split timer look (Settings → stopwatch tab): size of the record names on the public panel.
+    const PREF_UI = 'ssrUi';
+    const UI_DEFAULTS = { titleSize: 13.5 };
+    const TITLE_SIZE = { min: 8, max: 28 };
+    function uiSettings() {
+        const u = { ...UI_DEFAULTS, ...(loadJSON(PREF_UI, null) || {}) };
+        const n = Number(u.titleSize);
+        u.titleSize = isFinite(n) ? Math.min(TITLE_SIZE.max, Math.max(TITLE_SIZE.min, n)) : UI_DEFAULTS.titleSize;
+        return u;
+    }
+
     const PREF_REC = 'ssrRec';
-    const REC_DEFAULTS = { enabled: false, onlyPB: false, log: true, quality: '720p30', target: 'downloads', folderName: '' };
+    const REC_DEFAULTS = { enabled: false, onlyPB: false, log: false, logOnlyPB: false, quality: '720p30', target: 'downloads', folderName: '' };
     const QUALITY = {
         '720p30': { label: '720p · 30 fps', width: 1280, height: 720, fps: 30, bitrate: 2500000 },
         '1080p60': { label: '1080p · 60 fps', width: 1920, height: 1080, fps: 60, bitrate: 6000000 },
@@ -1382,9 +1394,57 @@
     const fileStamp = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}_${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
     const fileSafe = x => String(x).replace(/[^\w.-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
     const fileTime = ms => fmtSplit(ms).replace(':', 'm') + 's';
+    // "SSR_<date>_<record>_<result>", from the first completed record.
+    function clipBase(meta) {
+        const top = (meta.saves || [])[0];
+        return `SSR_${fileStamp(meta.date || new Date())}` + (top ? `_${fileSafe(top.label || top.name)}_${top.unit === 'time' ? fileTime(top.value) : top.value}` : `_${meta.kind || 'run'}`);
+    }
 
-    // Which completed records keep a clip: tracked ones (parkour always counts), and with
-    // "Only save PBs", only new PBs.
+    // ---- Run log seal. A browser can't make a file read-only, but it can make changes
+    // obvious: the log carries a SHA-256 fingerprint of its own contents, and checking it
+    // (Profile → World Records → Verify a run log) shows whether anything was changed after
+    // the client wrote it. (It stops edits, not someone who rebuilds the seal on purpose:
+    // the script is public. Matching the log against the video covers more.)
+    async function sha256(data) {
+        const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+        const h = await crypto.subtle.digest('SHA-256', buf);
+        return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    const SEAL_NOTE = 'Sealed by SS Records Client: any change to this file breaks the seal. Check it in Profile → World Records → Verify a run log.';
+    async function sealLog(doc) {
+        return JSON.stringify({ ...doc, integrity: { algorithm: 'SHA-256', hash: await sha256(JSON.stringify(doc)), note: SEAL_NOTE } }, null, 2);
+    }
+    // The checker's verdict for a run log (and optionally its video): { lines: [[ok, text]], summary }.
+    async function verifyRun(text, video) {
+        const res = await checkLog(text);
+        const lines = [[res.ok, res.ok ? 'Run log intact: nothing changed since the client saved it.' : `Run log not intact: ${res.reason}.`]];
+        const d = res.doc || {};
+        if (video) {
+            const want = d.video && d.video.sha256;
+            if (!want) lines.push([false, 'This run log has no video fingerprint to compare with.']);
+            else {
+                const got = await sha256(await video.arrayBuffer());
+                lines.push(got === want ? [true, 'Video matches the run log: it is the original clip.']
+                    : [false, 'Video does not match the run log (cut, re-encoded or a different file).']);
+            }
+        }
+        const done = Array.isArray(d.completed) ? d.completed.map(x => `${x.name}: ${x.unit === 'time' ? fmtLong(x.value) : x.value}${x.pb ? ' (PB)' : ''}`) : [];
+        const summary = res.doc ? [`SS Records Client ${d.version || '?'} · ${d.kind || '?'} · run started ${d.runStartedAt || '?'}`, ...done].join('\n') : '';
+        return { lines, summary };
+    }
+
+    // → { ok, doc, reason }
+    async function checkLog(text) {
+        let doc;
+        try { doc = JSON.parse(text); } catch { return { ok: false, reason: 'not a readable run log (the file is damaged or not JSON)' }; }
+        if (!doc || typeof doc !== 'object' || !doc.integrity || typeof doc.integrity.hash !== 'string') return { ok: false, doc, reason: 'no seal: not written by SS Records Client 3.5+, or the seal was removed' };
+        const { integrity, ...rest } = doc;
+        const ok = (await sha256(JSON.stringify(rest))) === integrity.hash;
+        return { ok, doc: rest, reason: ok ? '' : 'the contents were changed after the client saved it' };
+    }
+
+    // Which completed records keep a clip (or a run log): tracked ones (parkour always
+    // counts), and with "only PBs", only new PBs. `settings.onlyPB` picks which.
     function clipKeeps(saves, settings, tracked) {
         return saves.filter(x => (x.offline || tracked.includes(x.id)) && (!settings.onlyPB || x.pb));
     }
@@ -1420,7 +1480,8 @@
             }
             const track = this.stream.getVideoTracks()[0];
             if (track && 'contentHint' in track) track.contentHint = 'motion';
-            if (track) track.addEventListener('ended', () => { this.stream = null; toast('Recorder disarmed (tab sharing stopped)'); this.title(); });
+            if (track) track.addEventListener('ended', () => { this.stream = null; this.recordStream = null; toast('Recorder disarmed (tab sharing stopped)'); this.title(); });
+            this.setupCanvas(q);
             this.mime = MIME_TYPES.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';
             log(`recorder armed (${this.mime || 'default format'}, ${q.label})`);
             toast(s.enabled ? 'Recorder armed – tracked runs will be recorded' : 'Recorder armed – turn on auto-record in Settings to use it');
@@ -1443,14 +1504,68 @@
 
         ext() { return /mp4/.test(this.mime || '') ? 'mp4' : 'webm'; },
 
+        // Steady video size: the shared tab is drawn, letterboxed, onto a fixed-size canvas
+        // and the canvas is recorded, so going fullscreen or resizing the window mid-clip
+        // doesn't break the video (the tab's own size changes then). As in Sharkbucks' script.
+        setupCanvas(q) {
+            this.recordStream = this.stream;
+            try {
+                const video = document.createElement('video');
+                video.srcObject = this.stream;
+                video.muted = true;
+                video.playsInline = true;
+                video.autoplay = true;
+                const p = video.play();
+                if (p && p.catch) p.catch(() => {});
+                const canvas = document.createElement('canvas');
+                canvas.width = q.width;
+                canvas.height = q.height;
+                const ctx = canvas.getContext('2d', { alpha: false });
+                if (!ctx || typeof canvas.captureStream !== 'function' || typeof MediaStream !== 'function') throw new Error('no canvas capture');
+                const cs = canvas.captureStream(q.fps);
+                const vt = cs.getVideoTracks()[0];
+                if (vt && 'contentHint' in vt) vt.contentHint = 'motion';
+                this.video = video;
+                this.canvas = canvas;
+                this.ctx = ctx;
+                this.fps = q.fps;
+                this.recordStream = new MediaStream([...cs.getVideoTracks(), ...this.stream.getAudioTracks()]);
+            } catch (e) {
+                warn('rec-canvas', 'steady-size recording not available – recording the tab directly (fullscreen changes may break a clip)', e);
+            }
+        },
+        // Draws frames while a clip records (only then: no cost otherwise).
+        draw(ts) {
+            this.raf = 0;
+            if (!this.clips.size || !this.ctx) return;
+            if (!this.lastDraw || ts - this.lastDraw >= 1000 / this.fps - 1) {
+                this.lastDraw = ts;
+                const v = this.video, c = this.canvas, ctx = this.ctx;
+                if (v && v.readyState >= 2 && v.videoWidth && v.videoHeight) {
+                    const k = Math.min(c.width / v.videoWidth, c.height / v.videoHeight);
+                    const w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
+                    ctx.fillStyle = '#000';
+                    ctx.fillRect(0, 0, c.width, c.height);
+                    ctx.drawImage(v, Math.round((c.width - w) / 2), Math.round((c.height - h) / 2), w, h);
+                }
+            }
+            this.loop();
+        },
+        loop() {
+            if (this.raf || !this.ctx || !this.clips.size || typeof requestAnimationFrame !== 'function') return;
+            this.raf = requestAnimationFrame(ts => this.draw(ts));
+        },
+
         // Starts a clip now (if auto-record is on and the recorder is armed).
         start(kind) {
             const s = recSettings();
             if (!s.enabled || !this.armed()) return null;
             const q = QUALITY[s.quality] || QUALITY['720p30'];
+            // A quality changed since arming: resize the canvas (between clips is fine).
+            if (this.canvas && !this.clips.size && (this.canvas.width !== q.width || this.canvas.height !== q.height)) { this.canvas.width = q.width; this.canvas.height = q.height; }
             let mr;
             try {
-                mr = new MediaRecorder(this.stream, { ...(this.mime ? { mimeType: this.mime } : {}), videoBitsPerSecond: q.bitrate, audioBitsPerSecond: 96000 });
+                mr = new MediaRecorder(this.recordStream || this.stream, { ...(this.mime ? { mimeType: this.mime } : {}), videoBitsPerSecond: q.bitrate, audioBitsPerSecond: 96000 });
             } catch (e) { warn('rec-start', 'could not start recording', e); return null; }
             const clip = { kind, t0: performance.now(), date: new Date(), recorder: mr, chunks: [], file: null, writable: null, writes: Promise.resolve(), name: null, ending: false };
             const toFolder = s.target === 'folder' && this.dir;
@@ -1471,16 +1586,17 @@
             mr.onerror = e => warn('rec-error', 'recording error – this clip may be incomplete', e && e.error);
             try { mr.start(1000); } catch (e) { warn('rec-start', 'could not start recording', e); return null; }
             this.clips.add(clip);
+            this.loop();
             this.title();
             return clip;
         },
 
-        // Ends a clip: kept → saved (after a short tail), else thrown away.
-        // meta: { saves, log, spawnAt (ms into the video where the run / life starts) }
+        // Ends a clip: kept → saved (after a short tail), else thrown away. Its run log is
+        // saved too when `meta.withLog` (with the video's fingerprint if the clip is kept).
+        // meta: { kind, date, saves, log, spawnAt (ms into the video where the run starts), withLog }
         end(clip, keep, meta = {}) {
             if (!clip || clip.ending) return;
             clip.ending = true;
-            const s = recSettings();
             setTimeout(async () => {
                 await new Promise(res => {
                     const mr = clip.recorder;
@@ -1491,41 +1607,65 @@
                 try { await clip.writes; } catch {}
                 this.clips.delete(clip);
                 this.title();
+                const m = { ...meta, kind: clip.kind, date: clip.date };
                 if (!keep) {
                     if (clip.writable) { try { await clip.writable.abort(); } catch {} }
                     if (clip.file) { try { await clip.dir.removeEntry(clip.file.name); } catch {} }
+                    if (m.withLog) await this.saveLog(m);
                     return;
                 }
-                const top = (meta.saves || [])[0];
-                const base = `SSR_${fileStamp(clip.date)}` + (top ? `_${fileSafe(top.label || top.name)}_${top.unit === 'time' ? fileTime(top.value) : top.value}` : `_${clip.kind}`);
-                const sidecar = {
-                    client: 'SS Records Client', version: VERSION, kind: clip.kind, recordedAt: clip.date.toISOString(),
-                    video: { file: null, mimeType: clip.recorder.mimeType || this.mime || '', startsAtMs: 0, runStartsAtMs: meta.spawnAt !== undefined ? Math.round(meta.spawnAt) : null },
-                    completed: meta.saves || [], log: meta.log || null,
-                };
+                const base = clipBase(m);
                 try {
-                    let file;
+                    let file, blob;
                     if (clip.writable) {
                         await clip.writable.close();
                         file = clip.file.name;
                         try { if (typeof clip.file.move === 'function') { await clip.file.move(`${base}.${this.ext()}`); file = `${base}.${this.ext()}`; } } catch {}
-                        sidecar.video.file = file;
-                        if (s.log) {
-                            const jf = await clip.dir.getFileHandle(file.replace(/\.\w+$/, '.json'), { create: true });
-                            const w = await jf.createWritable();
-                            await w.write(JSON.stringify(sidecar, null, 2));
-                            await w.close();
-                        }
+                        if (m.withLog) blob = await clip.file.getFile();
                     } else {
                         file = `${base}.${this.ext()}`;
-                        sidecar.video.file = file;
-                        downloadBlob(new Blob(clip.chunks, { type: clip.recorder.mimeType || this.mime || 'video/webm' }), file);
-                        if (s.log) setTimeout(() => downloadBlob(new Blob([JSON.stringify(sidecar, null, 2)], { type: 'application/json' }), `${base}.json`), 400);
+                        blob = new Blob(clip.chunks, { type: clip.recorder.mimeType || this.mime || 'video/webm' });
+                        downloadBlob(blob, file);
                     }
                     toast(`Clip saved: ${file}`);
                     log('clip saved', file);
+                    if (m.withLog) {
+                        const video = { file, mimeType: clip.recorder.mimeType || this.mime || '', bytes: blob ? blob.size : null, sha256: null,
+                            runStartsAtMs: m.spawnAt !== undefined ? Math.round(m.spawnAt) : null };
+                        // The video's fingerprint goes in the sealed log: a cut or swapped video won't match.
+                        if (blob && blob.size <= 1.5e9) { try { video.sha256 = await sha256(await blob.arrayBuffer()); } catch (e) { warn('rec-hash', e); } }
+                        await this.saveLog({ ...m, video }, file.replace(/\.\w+$/, ''), clip.dir);
+                    }
                 } catch (e) { warn('rec-save', 'could not save the clip', e); toast('Clip could not be saved (see console)'); }
             }, keep ? CLIP_TAIL_MS : 0);
+        },
+
+        // Saves a sealed run log (.json): beside its clip, or on its own when not recording.
+        async saveLog(meta, base = clipBase(meta), dir = null) {
+            const doc = {
+                client: 'SS Records Client', version: VERSION, kind: meta.kind,
+                runStartedAt: (meta.date || new Date()).toISOString(),
+                completed: meta.saves || [],
+                video: meta.video || null,
+                timing: 'Times are ms from the run start (spawn / first tick). In public games, time spent despawned is left out: see log.pauses. ' +
+                    'With a video: a moment\'s place in the video = video.runStartsAtMs + its time + the pauses before it.',
+                log: meta.log || null,
+            };
+            const name = `${base}.json`;
+            try {
+                const text = await sealLog(doc);
+                const folder = dir || (recSettings().target === 'folder' ? (this.dir || await this.openFolder(false)) : null);
+                if (folder) {
+                    const fh = await folder.getFileHandle(name, { create: true });
+                    const w = await fh.createWritable();
+                    await w.write(text);
+                    await w.close();
+                } else {
+                    setTimeout(() => downloadBlob(new Blob([text], { type: 'application/json' }), name), meta.video ? 400 : 0);
+                }
+                log('run log saved', name);
+                if (!meta.video) toast(`Run log saved: ${name}`);
+            } catch (e) { warn('rec-log', 'could not save the run log', e); }
         },
 
         // Tab title shows the state (it isn't part of the recording, unlike anything on the page).
@@ -1552,6 +1692,10 @@
 
     // The Arm Recorder keybind (a key press counts as the click the browser needs).
     function installRecorderKeys() {
+        // Fullscreen / resizing can pause the hidden video element that feeds the canvas.
+        const wake = () => setTimeout(() => { const v = recorder.video; if (v && v.play) { const p = v.play(); if (p && p.catch) p.catch(() => {}); } }, 100);
+        document.addEventListener('fullscreenchange', wake);
+        window.addEventListener('resize', wake, { passive: true });
         const onBind = (code, e) => {
             if (actionFor(code) !== 'arm') return;
             e.preventDefault();
@@ -1573,6 +1717,7 @@
     const bindTab = {
         draft: null,        // binds being edited while the popup is open
         recDraft: null,     // recording settings being edited
+        uiDraft: null,      // split timer look being edited
         capturing: null,    // action id waiting for a key
         open: false,        // our tab is showing
     };
@@ -1583,6 +1728,10 @@
         #settings_ssr .settings-binding { display: flex; align-items: center; gap: .5em; }
         #settings_ssr .ssr-note { font-size: .85em; line-height: 1.35; margin: .6em 0 0; }
         #settings_ssr .ssr-rec { min-width: 0; }
+        #settings_ssr .ssr-sub { margin-top: 1em; }
+        #settings_ssr .ssr-ui-row { display: flex; align-items: center; gap: .6em; margin: .3em 0; }
+        #settings_ssr .ssr-ui-row .label { margin: 0; }
+        #settings_ssr .ssr-num { width: 4.5em; padding: .25em .5em; border: none; border-radius: .5em; background: #fff; color: var(--ss-blue8, #0b4f6c); font: inherit; font-weight: 700; text-align: center; }
         #settings_ssr .ssr-rec-body { display: flex; flex-direction: column; min-width: 0; }
         /* The game's checkbox is 1.9em tall: give each its own line with room between. */
         #settings_ssr .ssr-rec .ss_checkbox { min-height: 1.9em; margin: 0 0 .55em; padding-top: .3em; line-height: 1.25; }
@@ -1705,19 +1854,27 @@
             const folderOk = recorder.folderSupported();
             body.innerHTML =
                 box('enabled', 'Auto-record tracked runs') +
-                box('onlyPB', 'Only save PBs') +
-                box('log', 'Save run log (.json)') +
+                box('onlyPB', 'Only save PB clips') +
+                box('log', 'Save run logs (.json), recording or not') +
+                box('logOnlyPB', 'Only save PB logs') +
                 '<div class="ssr-rec-grid">' +
                 `<span class="label">Quality</span><select class="ss_select" data-k="quality">` +
                 Object.entries(QUALITY).map(([k, q]) => `<option value="${k}"${d.quality === k ? ' selected' : ''}>${esc(q.label)}</option>`).join('') + '</select>' +
                 `<span class="label">Save to</span><select class="ss_select" data-k="target">` +
                 `<option value="downloads"${d.target !== 'folder' ? ' selected' : ''}>Downloads</option>` +
                 `<option value="folder"${d.target === 'folder' ? ' selected' : ''}${folderOk ? '' : ' disabled'}>${folderOk ? 'A folder…' : 'A folder (not supported)'}</option></select>` +
+                (folderOk ? '' : `<div class="ssr-rec-folder"><span class="ssr-note text_blue8" style="white-space:normal">${navigator.brave
+                    ? 'Brave blocks this: open brave://flags/#file-system-access-api, set it to Enabled, then restart Brave.'
+                    : 'This browser can\'t save to a chosen folder (Chrome and Edge can).'}</span></div>`) +
                 (d.target === 'folder' ? `<div class="ssr-rec-folder"><span class="ssr-note text_blue8" title="${esc(d.folderName || '')}">${esc(d.folderName || 'No folder chosen')}</span><button type="button" class="ss_button btn_sm btn_blue bevel_blue" data-act="folder">Choose…</button></div>` : '') +
                 '</div>' +
                 `<div class="ssr-rec-arm"><button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="arm">Arm recorder</button><span class="ssr-note text_blue8 ssr-rec-status"></span></div>` +
                 '<p class="ssr-note text_blue8">Uses CPU: if the game slows down, use 720p. Idea: Sharkbucks\' Clip Recorder.</p>';
             renderRecStatus();
+        }
+        function renderUi() {
+            const input = document.querySelector('#settings_ssr input[data-ui="titleSize"]');
+            if (input && bindTab.uiDraft && document.activeElement !== input) input.value = bindTab.uiDraft.titleSize;
         }
         function renderRecStatus() {
             const el = document.querySelector('#settings_ssr .ssr-rec-status');
@@ -1740,6 +1897,14 @@
             renderRec();
         }
         function onRecChange(e) {
+            const u = e.target && e.target.dataset && e.target.dataset.ui;
+            if (u && bindTab.uiDraft) {
+                const n = Number(e.target.value);
+                bindTab.uiDraft[u] = isFinite(n) && e.target.value !== '' ? Math.min(TITLE_SIZE.max, Math.max(TITLE_SIZE.min, n)) : UI_DEFAULTS[u];
+                e.target.value = bindTab.uiDraft[u];
+                sound('ui_onchange');
+                return;
+            }
             const k = e.target && e.target.dataset && e.target.dataset.k, d = bindTab.recDraft;
             if (!k || !d) return;
             if (e.target.type === 'checkbox') d[k] = e.target.checked;
@@ -1781,14 +1946,18 @@
                 sec.className = 'settings-section settings-columns';
                 sec.innerHTML =
                     '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div>' +
+                    '<h3 class="h-short ssr-sub">Split Timer</h3><label class="ssr-ui-row"><span class="label">Record title size</span>' +
+                    `<input type="number" class="ssr-num" data-ui="titleSize" min="${TITLE_SIZE.min}" max="${TITLE_SIZE.max}" step="0.5"><span class="label">px</span></label>` +
                     '<p class="ssr-note text_blue8"><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play; the others work everywhere, and in the menus too on an F-key. ' +
                     'A key does one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>' +
                     '<div class="f_col ssr-rec"><h3 class="h-short">Recording</h3><div class="ssr-rec-body"></div></div>';
                 sec.addEventListener('change', onRecChange);
+                sec.addEventListener('keydown', e => { if (e.target && e.target.dataset && e.target.dataset.ui) e.stopPropagation(); });   // typing a number isn't a game key
                 sec.addEventListener('click', onRecClick);
                 inn.appendChild(sec);
                 renderRows();
                 renderRec();
+                renderUi();
             }
             const reset = popup.querySelector('.btn_yolk');
             if (reset && !reset.__ssr) {
@@ -1799,8 +1968,11 @@
                     saveBinds(bindTab.draft);
                     bindTab.recDraft = { ...REC_DEFAULTS };
                     saveJSON(PREF_REC, bindTab.recDraft);
+                    bindTab.uiDraft = { ...UI_DEFAULTS };
+                    saveJSON(PREF_UI, bindTab.uiDraft);
                     renderRows();
                     renderRec();
+                    renderUi();
                 }, true);
             }
         }
@@ -1809,15 +1981,17 @@
             const ctrl = document.getElementById('controller_button');
             if (!shown(ctrl)) {
                 // Closed (Confirm already saved through applyUiSettings; Cancel drops the draft).
-                if (bindTab.draft) { bindTab.draft = null; bindTab.recDraft = null; bindTab.capturing = null; closeTab(); }
+                if (bindTab.draft) { bindTab.draft = null; bindTab.recDraft = null; bindTab.uiDraft = null; bindTab.capturing = null; closeTab(); }
                 return;
             }
             if (!bindTab.draft) {
                 bindTab.draft = savedBinds();
                 bindTab.recDraft = recSettings();
+                bindTab.uiDraft = uiSettings();
                 dropGameConflicts(bindTab.draft, gameList());
                 renderRows();
                 renderRec();
+                renderUi();
             }
             renderRecStatus();
             if (!document.getElementById('ssr_button') || !document.getElementById('settings_ssr')) inject(ctrl);
@@ -1832,11 +2006,16 @@
     // first) and World Records: every record from records.json as a card with holder,
     // time (or streak), game version, your PB, and a Track box for the public panel.
     const WR_CSS = `
-        /* The profile box has a fixed height. While World Records shows (only then, so the
-           Statistics tab keeps the game's own layout), lay the box out as a column so our
-           section takes the rest of it and scrolls inside, like the game's touch layout. */
-        .profile-page-content.ssr-wr-open { display: flex; flex-direction: column; }
-        .profile-page-content.ssr-wr-open > * { flex: none; }
+        /* The profile box has a fixed height, and our tab bar takes some of it. Lay the box
+           out as a column (the game's own touch layout does the same) so whichever tab shows
+           takes the rest of the height and scrolls inside it: Statistics with the game's
+           touch-layout rules (full width, its list scrolling), World Records with ours. */
+        .profile-page-content.ssr-tabs { display: flex; flex-direction: column; }
+        .profile-page-content.ssr-tabs > * { flex: none; }
+        .profile-page-content.ssr-tabs > .profile-stat-wrap { flex: 1 1 auto; min-height: 0; max-height: none; width: 100%; display: flex; flex-direction: column; }
+        .profile-page-content.ssr-tabs > .profile-stat-wrap .stats-box,
+        .profile-page-content.ssr-tabs > .profile-stat-wrap .stats-box > div { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
+        .profile-page-content.ssr-tabs > .profile-stat-wrap .stats-container { flex: 1; min-height: 0; max-height: none; width: 100%; }
         .ssr-proftabs { display: flex; gap: .6em; padding: 1em 1.5em 0; }
         .ssr-proftabs .ss_button { margin: 0; min-width: 10em; }
         .profile-page-content.ssr-wr-open .profile-stat-wrap { display: none !important; }
@@ -1857,6 +2036,15 @@
         #ssr_wr .ssr-wr-pb { border-top: 1px solid rgba(255, 255, 255, .3); margin-top: .3em; padding-top: .4em; }
         #ssr_wr .ssr-wr-beat { color: #ffd34d; }
         #ssr_wr .ssr-wr-foot { margin: 1.2em 0 0; font-size: .85em; opacity: .75; }
+        #ssr_wr .ssr-wr-verify { margin-top: 1.2em; padding: .8em 1em; }
+        #ssr_wr .ssr-wr-vhead { display: flex; justify-content: space-between; align-items: center; gap: 1em; }
+        #ssr_wr .ssr-wr-vhead .ss_button { margin: 0; flex: none; }
+        #ssr_wr .ssr-wr-vsub { font-size: .85em; opacity: .8; }
+        #ssr_wr .ssr-wr-vres:not(:empty) { margin-top: .7em; }
+        #ssr_wr .ssr-wr-v { font-weight: 800; font-size: 1.05em; margin: .2em 0; }
+        #ssr_wr .ssr-wr-v.ok { color: #7dffa1; }
+        #ssr_wr .ssr-wr-v.bad { color: #ff8a80; }
+        #ssr_wr .ssr-wr-vsum { font-size: .85em; opacity: .85; margin-top: .3em; white-space: pre-line; }
     `;
 
     function installRecordsTab() {
@@ -1886,7 +2074,8 @@
 
         function render() {
             const sec = document.getElementById('ssr_wr');
-            if (!sec) return;
+            const list = sec && sec.querySelector('.ssr-wr-list');
+            if (!list) return;
             ui.renderedAt = Date.now();
             const tracked = trackedIds();
             const cats = new Map();
@@ -1925,8 +2114,22 @@
             if (html === ui.html) return;
             ui.html = html;
             const top = sec.scrollTop;
-            sec.innerHTML = html;
+            list.innerHTML = html;
             sec.scrollTop = top;
+        }
+
+        // Checks a run log's seal and, given its video too, that the video is the original.
+        async function verifyFiles(files) {
+            const out = document.querySelector('#ssr_wr .ssr-wr-vres');
+            if (!out) return;
+            const json = files.find(f => /\.json$/i.test(f.name) || f.type === 'application/json');
+            const video = files.find(f => f !== json && (/^video\//.test(f.type) || /\.(webm|mp4)$/i.test(f.name)));
+            const line = (ok, text) => `<div class="ssr-wr-v ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${esc(text)}</div>`;
+            if (!json) { out.innerHTML = line(false, 'Pick the run log (.json) too.'); return; }
+            out.innerHTML = '<div class="ssr-wr-v">Checking…</div>';
+            const res = await verifyRun(await json.text(), video || null);
+            out.innerHTML = res.lines.map(([ok, text]) => line(ok, text)).join('') +
+                (res.summary ? `<div class="ssr-wr-vsum">${esc(res.summary)}</div>` : '');
         }
 
         function inject(pg) {
@@ -1951,11 +2154,27 @@
                 ui.html = '';
                 const sec = document.createElement('section');
                 sec.id = 'ssr_wr';
+                // The cards (refreshed) and the run log checker (kept as is, with its result).
+                sec.innerHTML =
+                    '<div class="ssr-wr-list"></div>' +
+                    '<div class="ssr-wr-verify bg_blue3 roundme_lg text_white">' +
+                    '<div class="ssr-wr-vhead"><div><b>Verify a run log</b><div class="ssr-wr-vsub">Pick a run log (.json), and its video too to check it\'s the original.</div></div>' +
+                    '<button type="button" class="ss_button btn_sm btn_yolk bevel_yolk" data-act="verify">Choose files…</button></div>' +
+                    '<input type="file" class="ssr-wr-file" accept=".json,application/json,video/*,.webm,.mp4" multiple hidden>' +
+                    '<div class="ssr-wr-vres"></div></div>';
                 sec.addEventListener('change', e => {
+                    if (e.target && e.target.classList && e.target.classList.contains('ssr-wr-file')) {
+                        verifyFiles([...(e.target.files || [])]);
+                        e.target.value = '';
+                        return;
+                    }
                     const id = e.target && e.target.dataset && e.target.dataset.id;
                     if (!id) return;
                     setTracked(id, e.target.checked);
                     sound('ui_onchange');
+                });
+                sec.addEventListener('click', e => {
+                    if (e.target && e.target.dataset && e.target.dataset.act === 'verify') sec.querySelector('.ssr-wr-file').click();
                 });
                 stats.parentElement.insertBefore(sec, stats.nextSibling);
             }
@@ -2373,11 +2592,15 @@
 
             finished(r, res) {
                 this.saveLog(r, 'finished');
-                if (this.clip) {
+                {
                     const saves = res.practice ? [] : [{ id: file, name: this.mapName, label: this.mapName, value: Math.round(r.time * 1000) / 1000, unit: 'time', pb: !!res.pb, offline: true }];
-                    const keep = clipKeeps(saves, recSettings(), []).length > 0;
-                    recorder.end(this.clip, keep, { saves, log: r.log, spawnAt: r.t0Perf !== null ? r.t0Perf - this.clip.t0 : undefined });
-                    this.clip = null;
+                    const rs = recSettings();
+                    const withLog = rs.log && clipKeeps(saves, { onlyPB: rs.logOnlyPB }, []).length > 0;
+                    const meta = { kind: 'parkour', date: new Date(r.log.when), saves, log: r.log, withLog };
+                    if (this.clip) {
+                        recorder.end(this.clip, clipKeeps(saves, { onlyPB: rs.onlyPB }, []).length > 0, { ...meta, spawnAt: r.t0Perf !== null ? r.t0Perf - this.clip.t0 : undefined });
+                        this.clip = null;
+                    } else if (withLog) recorder.saveLog(meta);
                 }
                 const names = this.route.names;
                 log(`run finished${r.practice ? ' (practice)' : ''}: ${fmtTime(r.time)} (${r.ticks} ticks)`,
@@ -2620,12 +2843,38 @@
                 }
                 const life = this.life;
                 if (life && !life.end) {
-                    if (hud.inPlay) life.seenInPlay = true;
-                    else if (life.seenInPlay) this.endLife(t, 'left play');   // paused / removed from play
+                    if (hud.inPlay) { life.seenInPlay = true; if (life.pausedAt !== null) this.resume(t); }
+                    else if (life.seenInPlay && life.pausedAt === null) this.pause(t);   // despawned / paused: not a death
                 }
             },
 
+            // Time into the life, leaving out time spent despawned.
+            lifeTime(t, life = this.life) {
+                if (!life) return 0;
+                return t - life.spawnT - life.pausedTotal - (life.pausedAt !== null ? t - life.pausedAt : 0);
+            },
+            // Despawning (or pausing) without dying doesn't end the life: its clocks stop until
+            // the next spawn picks it back up.
+            pause(t) {
+                const life = this.life;
+                if (!life || life.end || life.pausedAt !== null) return;
+                life.pausedAt = t;
+                this.render();
+            },
+            resume(t) {
+                const life = this.life;
+                if (!life || life.end || life.pausedAt === null) return;
+                const d = t - life.pausedAt;
+                life.pauses.push([round1(life.pausedAt - life.spawnT - life.pausedTotal), round1(d)]);
+                life.pausedTotal += d;
+                life.pausedAt = null;
+                life.base = null;       // a new spawn point is not "moving"
+                life.hp = null;
+                this.render();
+            },
+
             onSpawn(t, hud) {
+                if (this.life && !this.life.end && this.life.pausedAt !== null) { this.resume(t); return; }   // back from a despawn
                 this.endLife(t, 'respawned');
                 const g = this.game || {};
                 const maps = window.vueData && vueData.maps;
@@ -2634,9 +2883,10 @@
                     mode: g.gameType, mapIdx: g.mapIdx, map: maps && maps[g.mapIdx] ? maps[g.mapIdx].name : null,
                     spawnT: t, kills: [], pings: [], end: null, seenInPlay: false,
                     voids: {}, powerups: [],
+                    pauses: [], pausedTotal: 0,     // [time into the life, how long] per despawn
                     saves: [],      // records completed (fastest) or beaten (highest, power-ups) this life
                     // live state (not saved)
-                    me: hud && hud.me, base: null, baseAt: 0, hp: null, carrying: false,
+                    me: hud && hud.me, base: null, baseAt: 0, hp: null, carrying: false, pausedAt: null,
                 };
                 for (const rec of this.recs) {
                     const def = rec.def;
@@ -2700,9 +2950,9 @@
                 for (const rec of this.recs) {
                     if (!rec.on || rec.void || !match(rec)) continue;
                     rec.void = why;
-                    life.voids[rec.def.id] = [round1(t - life.spawnT), why];
+                    life.voids[rec.def.id] = [round1(this.lifeTime(t)), why];
                     const r = rec.sp && rec.sp.run;
-                    if (r && r.state === 'running') { r.time = t - life.spawnT; r.voided = why; rec.sp.stop(); }
+                    if (r && r.state === 'running') { r.time = this.lifeTime(t); r.voided = why; rec.sp.stop(); }
                 }
             },
 
@@ -2720,7 +2970,7 @@
             closePowerup(rec, t) {
                 const dur = t - rec.active;
                 const life = this.life;
-                if (life) life.powerups.push([rec.def.powerup, round1(rec.active - life.spawnT), round1(dur)]);
+                if (life) life.powerups.push([rec.def.powerup, round1(this.lifeTime(rec.active)), round1(dur)]);
                 rec.active = null;
                 rec.last = dur;
                 if (rec.st.best === null || rec.st.best === undefined || dur > rec.st.best) {
@@ -2735,8 +2985,8 @@
 
             onKill(t, e) {
                 const life = this.life;
-                if (!life || life.end) return;      // after our death: doesn't count
-                const time = t - life.spawnT;
+                if (!life || life.end || life.pausedAt !== null) return;   // after our death, or while despawned: doesn't count
+                const time = this.lifeTime(t);
                 const dmg = typeof e.victimDmgType === 'number' ? e.victimDmgType : e.killerDmgType;
                 life.kills.push([round1(time), e.killerStreak, dmg]);
                 for (const rec of this.recs) {
@@ -2756,7 +3006,7 @@
                     const res = rec.sp.finish(time);
                     rec.sp.run.oldPb = res.old;
                     life.saves.push({ id: def.id, name: def.name, label: def.label, value: Math.round(time), unit: 'time', pb: !!res.pb });
-                    if (res.pb) { const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice() }; rec.sp.save(); }
+                    if (res.pb) { const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, pausedAt, ...lg } = life; rec.sp.store.pbLog = { ...lg, kills: life.kills.slice() }; rec.sp.save(); }
                     toast(`${def.name}: ${fmtTime(time)}${res.pb ? (res.old !== null ? ` – New PB! (−${fmtSplit(res.old - time)})` : ' – First PB!') : ''}`);
                 }
                 this.render();
@@ -2765,22 +3015,25 @@
             endLife(t, why) {
                 const life = this.life;
                 if (!life || life.end) return;
-                life.end = [round1(t - life.spawnT), why];
+                life.end = [round1(this.lifeTime(t)), why];
                 for (const rec of this.recs) {
                     if (!rec.on) continue;
                     const r = rec.sp && rec.sp.run;
-                    if (r && r.state === 'running') { r.time = t - life.spawnT; rec.sp.stop(); }
+                    if (r && r.state === 'running') { r.time = this.lifeTime(t); rec.sp.stop(); }
                     if (rec.def.kind === 'powerup' && rec.active !== null) this.closePowerup(rec, t);
                     if (rec.def.kind === 'highestStreak' && rec.lifeBest) life.saves.push({ id: rec.def.id, name: rec.def.name, label: rec.def.label, value: rec.st.best, unit: 'streak', pb: true });
                 }
-                const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, ...saved } = life;
+                const { seenInPlay, spawnT, me, base, baseAt, hp, carrying, pausedAt, ...saved } = life;
                 appendRun('public', saved);
-                // The clip of this life: kept if it completed (or beat) a tracked record.
-                if (this.clip) {
-                    const kept = clipKeeps(life.saves, recSettings(), trackedIds());
-                    const saves = [...kept, ...life.saves.filter(x => !kept.includes(x))];
-                    recorder.end(this.clip, kept.length > 0, { saves, log: saved, spawnAt: life.spawnT - this.clip.t0 });
-                    this.clip = null;
+                // The clip and run log of this life: kept if it completed (or beat) a tracked record.
+                {
+                    const rs = recSettings(), tracked = trackedIds();
+                    const clipKept = clipKeeps(life.saves, { onlyPB: rs.onlyPB }, tracked);
+                    const logKept = rs.log ? clipKeeps(life.saves, { onlyPB: rs.logOnlyPB }, tracked) : [];
+                    const first = clipKept.length ? clipKept : logKept;
+                    const meta = { kind: 'public', date: new Date(life.when), saves: [...first, ...life.saves.filter(x => !first.includes(x))], log: saved, withLog: logKept.length > 0 };
+                    if (this.clip) { recorder.end(this.clip, clipKept.length > 0, { ...meta, spawnAt: life.spawnT - this.clip.t0 }); this.clip = null; }
+                    else if (meta.withLog) recorder.saveLog(meta);
                 }
                 this.render();
             },
@@ -2790,7 +3043,8 @@
             // Tracked records, one row each: name | vs PB | value. In a life a fastest-
             // killstreak row runs until its Nth kill and then stops, a highest-streak row
             // counts kills, a power-up row times the power-up; the big timer is the life
-            // itself. A row whose rule broke shows ✗. Between lives rows show PBs.
+            // itself. A row whose rule broke leaves the panel for the rest of the life.
+            // Between lives rows show PBs.
             shownRecs() {
                 const ids = trackedIds();
                 return this.recs.filter(r => ids.includes(r.def.id));
@@ -2811,6 +3065,7 @@
                     document.body.appendChild(el);
                 }
                 el.classList.toggle('sso-public', true);
+                if (el.style.setProperty) el.style.setProperty('--ssr-title-size', uiSettings().titleSize + 'px');
                 el._onReset = () => {
                     if (!confirm('Reset your PBs and attempts for the records on this panel?')) return;
                     for (const rec of this.shownRecs()) {
@@ -2828,14 +3083,15 @@
                 const life = this.life, alive = !!life && !life.end;
                 // While running, clocks count up in whole game ticks (33.3 ms) like the
                 // offline timer; recorded times stay exact.
-                const lifeTime = !life ? 0 : alive ? tick(now - life.spawnT) : life.end[0];
+                const lifeTime = !life ? 0 : alive ? tick(this.lifeTime(now)) : life.end[0];
                 const kills = life ? life.kills.length : 0;
-                const VOID = { weapon: 'wrong weapon', pistol: 'switched to the pistol', moved: 'moved', hit: 'took damage' };
                 let rows = '', att = 0;
                 for (const rec of recs) {
                     const def = rec.def, mine = !!life && rec.on && (rec.sp ? rec.sp.run && rec.sp.run.log === life : rec.log === life);
+                    // A record whose rule broke this life can't count any more: off the panel
+                    // until the next spawn.
+                    if (rec.void && mine) continue;
                     let delta = '', dcls = '', time, tcls = '', row = '', title;
-                    if (rec.void && mine) { delta = '✗'; dcls = 'behind-lose'; }
                     if (def.kind === 'killstreak') {
                         const st = rec.sp.store, pb = st.pb ? st.pb[0] : null;
                         const r = mine ? rec.sp.run : null;
@@ -2885,7 +3141,6 @@
                             tcls = 'sso-pb';
                         }
                     }
-                    if (rec.void && mine) title += ` · ended: ${VOID[rec.void] || rec.void}`;
                     rows += `<div class="sso-row${row}" title="${esc(title)}"><span class="sso-n">${esc(def.label)}</span>` +
                         `<span class="sso-d ${dcls}">${delta}</span><span class="sso-t ${tcls}">${time}</span></div>`;
                 }
@@ -3067,6 +3322,6 @@
     } else {
         homePage();
         const pub = publicRecords();
-        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab, records, normalizeRecords, setTracked, trackedIds, pbFor, fmtLong, recorder, clipKeeps };
+        window.__ssr = { VERSION, pub, SplitSet, visibleRows, launchOffline, savedBinds, assignBind, dropGameConflicts, bindTab, records, normalizeRecords, setTracked, trackedIds, pbFor, fmtLong, recorder, clipKeeps, sealLog, checkLog, verifyRun };
     }
 })();

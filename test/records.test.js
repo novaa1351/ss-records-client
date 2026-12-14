@@ -81,21 +81,33 @@ function lobby(store = { ssrTracked: JSON.stringify(['ks10', 'ks20']) }) {
         assert(rs[0].delta === '−4.000' && rs[0].cls === 'ahead-lose' && rs[0].time === '0.000', `new life: Fastest 10 counts against its 4.000 PB (${JSON.stringify(rs[0])})`);
     }
 
-    // ---------------- Pausing ends the life; respawn starts a new one
+    // ---------------- Despawning pauses the life; the next spawn carries on with it
     {
         const L = lobby();
         L.spawn(1000);
         L.kill(1500, 1);
         L.inPlay = false;
         L.frame(2000);
-        assert(L.pub.life.end && L.pub.life.end[1] === 'left play', 'pausing (out of play) ends the life');
-        L.inPlay = true;
+        assert(!L.pub.life.end && L.pub.life.pausedAt === 2000, 'despawning (out of play, not dead) pauses the life');
         L.kill(2100, 2);
-        assert(L.pub.life.kills.length === 1, 'no kills count while out of play');
+        assert(L.pub.life.kills.length === 1, 'a kill landing while despawned does not count');
+        L.env.setTime(5000);
+        L.pub.render();
+        assert(/sso-timer[^"]*"><span class="sso-kills">1 kill<\/span>1\.000/.test(L.env.panel()), 'the life timer stops at 1.000 while despawned');
+        L.inPlay = true;
         L.spawn(9000);
-        assert(L.pub.life.kills.length === 0 && !L.pub.life.end && L.saved('ks10').attempts === 2, 'Play again = a new life');
-        L.spawn(9500);
-        assert(L.lives().slice(-1)[0].end[1] === 'respawned', 'a respawn without a death closes the old life');
+        assert(L.pub.life.kills.length === 1 && L.pub.life.pausedAt === null && L.pub.life.pausedTotal === 7000 && L.saved('ks10').attempts === 1,
+            'the next spawn picks the same life back up (not a new attempt)');
+        for (let k = 2; k <= 10; k++) L.kill(9000 + 500 * (k - 1), k);
+        assert(close(L.saved('ks10').pb[0], 5500), `Fastest 10 leaves out the 7 s despawned (5.500, got ${L.saved('ks10').pb[0]})`);
+        L.die(15000);
+        const last = L.lives().slice(-1)[0];
+        assert(last.end[1] === 'died' && last.pauses.length === 1 && last.pauses[0][0] === 1000 && last.pauses[0][1] === 7000 && !('pausedAt' in last),
+            'the life log keeps each pause (1.000 into the life, 7.000 long)');
+        L.spawn(16000);
+        assert(L.pub.life.kills.length === 0 && L.saved('ks10').attempts === 2, 'after a death, the next spawn is a new life');
+        L.spawn(16500);
+        assert(L.lives().slice(-1)[0].end[1] === 'respawned', 'a respawn without a death or despawn closes the old life');
     }
 
     // ---------------- Private games and the menus: nothing recorded

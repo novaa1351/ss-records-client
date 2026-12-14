@@ -37,6 +37,8 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         id, children: [], style: {}, className: '', textContent: '', innerHTML: '', parentElement: null,
         classList: { toggle() {}, contains: () => false }, addEventListener() {}, getBoundingClientRect: () => rect,
         click() { if (this.download) downloads.push({ name: this.download, blob: blobs.get(this.href) }); },
+        play: () => Promise.resolve(), getContext: () => ({ fillRect() {}, drawImage() {} }),
+        captureStream: () => ({ getVideoTracks: () => [{ kind: 'video' }] }),
         appendChild(c) { c.parentNode = this; this.children.push(c); if (c.id) elements[c.id] = c; return c; },
     });
     elements.shellStreakContainer = mkEl('shellStreakContainer');
@@ -66,7 +68,7 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         navigator: { mediaDevices: { getDisplayMedia: async opts => { media.lastOpts = opts; return { getVideoTracks: () => [{ readyState: 'live', addEventListener() {} }], getAudioTracks: () => [] }; } } },
         MediaRecorder: class {
             static isTypeSupported(m) { return m === 'video/webm;codecs=vp9,opus'; }
-            constructor(stream, opts) { this.mimeType = opts.mimeType || ''; this.state = 'inactive'; recorders.push(this); }
+            constructor(stream, opts) { this.stream = stream; this.mimeType = opts.mimeType || ''; this.state = 'inactive'; recorders.push(this); }
             start() { this.state = 'recording'; }
             stop() { this.state = 'inactive'; if (this.ondataavailable) this.ondataavailable({ data: new Blob(['video']) }); if (this.onstop) this.onstop(); }
         },
@@ -84,6 +86,8 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         fetch: () => Promise.resolve({ text: () => Promise.resolve(map), arrayBuffer: () => Promise.resolve(new ArrayBuffer(3)), json: () => Promise.resolve(JSON.parse(map || '{}')) }),
         setInterval: f => intervals.push(f), setTimeout: f => timeouts.push(f), clearTimeout() {}, clearInterval: id => { intervals[id - 1] = null; },
         navigator: media.navigator, MediaRecorder: media.MediaRecorder,
+        MediaStream: class { constructor(tracks) { this.tracks = tracks; } getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); } getAudioTracks() { return []; } },
+        requestAnimationFrame: () => 1, cancelAnimationFrame() {},
         URL: { createObjectURL: b => { const u = 'blob:' + blobs.size; blobs.set(u, b); return u; }, revokeObjectURL() {} },
         extern: globals.extern, vueData: globals.vueData, BAWK: { play() {} },
         console: { log() {}, warn: (...a) => warnings.push(a.join(' ')), error: console.error }, confirm: () => true, innerWidth: 1920,
@@ -105,7 +109,7 @@ function load({ search = '', store = {}, map = '', globals = {} } = {}) {
         runTimeouts: async (rounds = 6) => {
             for (let k = 0; k < rounds; k++) {
                 timeouts.splice(0).forEach(f => f && f());
-                await new Promise(r => setImmediate(r));
+                await new Promise(r => setTimeout(r, 5));   // real time: hashing (crypto.subtle) runs off-thread
             }
         },
         downloads, recorders, media,

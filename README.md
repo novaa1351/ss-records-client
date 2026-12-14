@@ -52,7 +52,8 @@ In public games, a records panel appears at the top right, under the FPS/ping bo
 
 - **Each life is an attempt.** The clock starts when the server says you spawned. All rows run together, and each row's time stops on that record's kill: your 10th kill stops Fastest 10, while Fastest 20 and the life timer keep going.
 - While a row is running, the middle column shows how far you are from your PB (green: still under it). A finished row shows your time vs your PB, in gold if it's a new PB. Between lives, each row shows your PB.
-- **Dying ends the attempt**, and so does pausing (leaving play). A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
+- **Dying ends the attempt.** A kill that lands after you died (a grenade, say) doesn't count; the game doesn't count it toward your streak either.
+- **Despawning (or pausing) without dying pauses the attempt**: its timers stop, and your next spawn carries on with the same life. The time spent despawned doesn't count, and kills landing while you're despawned don't either.
 - Your PB is recorded for every record, tracked or not, so it's there when you start tracking one.
 
 ### How each kind of record is measured
@@ -71,7 +72,9 @@ In public games, a records panel appears at the top right, under the FPS/ping bo
 | Parkour (fastest / 3 completions average) | the offline timer: your best run, and your best average of 3 finished runs in a row (an unfinished or practice run breaks the chain) |
 | Highest CTS Score, Kills In One Shot | not measured: verified from video only |
 
-When a record's rule breaks, its row shows **✗** (hover it to see why) and that record waits for your next life.
+When a record's rule breaks, its row leaves the panel for the rest of that life (it can't count any more) and comes back at your next spawn.
+
+**Record title size:** Settings → the stopwatch tab → Split Timer sets the font size of the record names on the panel.
 - Times are taken when your browser hears about each event. Your spawn and your kills reach you the same way, so steady lag cancels out, but network jitter of roughly ±20–50 ms remains. Your ping is saved with each life.
 
 | Control (default) | Action |
@@ -126,13 +129,24 @@ Edit `records.json` on GitHub and commit. Each record looks like:
 The client can record your tracked runs by itself, with no OBS needed, and keep only the ones that count.
 
 - Turn it on in **Settings → the stopwatch tab → Recording → Auto-record tracked runs**. It's off by default because video encoding uses CPU.
-- Once each time you open the game, press **Arm Recorder** (**F4**) or the button in Settings, then allow **sharing this tab**. Browsers never let a page record itself without asking. The tab title shows ⚪ while armed and 🔴 REC while recording.
-- **Public games:** recording starts when you click Play (so the spawn is in the clip) and stops when the life ends. The clip is kept if a tracked record was completed (a fastest killstreak) or beaten (a highest streak or power-up PB); otherwise it's thrown away.
+- Once each time you open the game, press **Arm Recorder** (**F4**) or the button in Settings, then allow **sharing this tab**. Arm before going fullscreen: the browser's prompt leaves fullscreen. Browsers never let a page record itself without asking. The tab title shows ⚪ while armed and 🔴 REC while recording.
+- **Public games:** recording starts when you click Play (so the spawn is in the clip) and stops when the life ends; despawning doesn't stop it. The clip is kept if a tracked record was completed (a fastest killstreak) or beaten (a highest streak or power-up PB); otherwise it's thrown away.
 - **Offline parkour:** each real run is recorded; finished runs are kept, and resets and Esc throw the clip away. Practice runs aren't recorded.
-- **Only save PBs**, or save every completion. **Quality:** 720p/30 (lighter) or 1080p/60. **Save to:** your Downloads folder, or a folder you choose; with a folder, clips are written to disk as they record, which is better for long runs.
-- **Run log:** an optional `.json` file next to each clip, with the client version, what was completed, and every kill / split with its time, plus where in the video the run starts, so a verifier can match the two.
+- Clips have a fixed size (720p or 1080p), so going fullscreen or resizing the window mid-clip is fine.
+- **Only save PB clips**, or every completion. **Quality:** 720p/30 (lighter) or 1080p/60. **Save to:** your Downloads folder, or a folder you choose (Chrome / Edge; in Brave, turn on `brave://flags/#file-system-access-api` first). With a folder, clips are written to disk as they record, which is better for long runs.
 
 Recording idea: Sharkbucks' *Clip Recorder* userscript.
+
+## Run logs (.json)
+
+**Save run logs** (Settings → Recording) saves a `.json` run log whenever a tracked record is completed or beaten, recording or not (**Only save PB logs** to keep just PBs). With a clip, it's saved next to it under the same name. A run log has:
+
+- the client version, game mode, map and when the run started
+- what was completed, and every kill (time from spawn, weapon, the server's streak count) or every split (tick and time)
+- pauses (despawns), ping, and why any record's attempt ended
+- with a clip: where in the video the run starts, and the video's fingerprint (SHA-256)
+
+**Tamper check:** a browser can't make a file read-only, so every run log is **sealed** with a fingerprint of its own contents. **Profile → World Records → Verify a run log** checks it: pick the `.json` (and the video too). It shows ✓ if nothing changed since the client saved it, ✗ if anything was edited, and whether the video is the original clip (not cut, re-encoded or swapped). The seal makes changes obvious; it can't stop someone who deliberately rebuilds it with the public script, so matching the run log against the video is still part of verifying.
 
 ## Keybinds
 
