@@ -210,6 +210,23 @@ const saved = (t, k = 'ssoSplits:parkour1') => JSON.parse(t.store[k]);
         assert(rp.practice && rp.splits[0] === null && rp.splits[1] !== null && rp.state === 'finished', 'practice run skips coin 1, records Neo');
     }
 
+    // ---------------- Esc far into the course, then Play: no splits skipped (bug in 3.0–3.5)
+    {
+        const t = await offline('parkour1', EASY);
+        const { pk, g, env } = t;
+        play(t);
+        g.walk([[16.5, 1.05, 30]], 0.5); frames(env, g, 5000, () => !g.mover.length);
+        env.document.pointerLockElement = null;
+        env.fire('doc:pointerlockchange', {});
+        g.command(JSON.stringify({ t: 'removeFromPlay' }));
+        frames(env, g, 100);
+        assert(!g.inPlay && g.pos[2] === 30, 'out of play at z = 30 (past six lane walls)');
+        const r = run(t, easyLegs(0.1));      // Play from the menu: the HUD still says z = 30 until the next tick
+        assert(r.state === 'finished' && r.splits.every(x => x !== null) && close(r.splits[0], 500),
+            `every split recorded, Blocks = 0.500 (${r.splits.map(x => x === null ? '-' : (x / 1000).toFixed(3)).join(', ')})`);
+        assert(saved(t).pb.every(x => x !== null), 'the PB keeps all nine splits');
+    }
+
     // ---------------- Average of 3 completions in a row (Parkour - Easy)
     {
         const t = await offline('parkour1', EASY);

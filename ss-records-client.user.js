@@ -2489,20 +2489,28 @@
 
             running() { const r = this.sp && this.sp.run; return !!r && (r.state === 'armed' || r.state === 'running'); },
 
+            // How many plane splits lie behind `pos` (a practice spawn past some lane walls).
+            skipBehind(pos) {
+                const zones = this.route.zones;
+                let n = 0;
+                while (n < zones.length && zones[n].type === 'axis' && pos[zones[n].axis] >= zones[n].at) n++;
+                return n;
+            },
+
             // After every respawn (Play, Reset Run, F6): a fresh run from where we stand.
             onRespawn(hud) {
                 if (!this.setup()) return;
                 this.abandon('respawn');
                 if (this.practice) this.chain = [];        // a practice run breaks "in a row"
                 const pos = hud && Array.isArray(hud.pos) ? hud.pos : null;
-                // Plane splits already behind a practice spawn are skipped up front.
-                const zones = this.route.zones;
-                let next = 0;
-                while (pos && next < zones.length && zones[next].type === 'axis' && pos[zones[next].axis] >= zones[next].at) next++;
-                // If the engine already has us in play at the spawn, that's t = 0 and the first
-                // tick's movement counts. Usually it puts us in play on the next tick: the run
-                // is "armed" until then, and that first in-play tick is t = 0.
+                // If the engine already has us in play at the spawn (Reset Run), that's t = 0 and
+                // the first tick's movement counts. From the menu (Play) it puts us there on the
+                // next tick: the run is "armed" until then (the HUD still has where we were), and
+                // that first in-play tick is t = 0.
                 const live = !!pos && !!hud && hud.inPlay === true;
+                // Plane splits already behind a practice spawn are skipped up front, judged from
+                // the spawn itself: now if we're there, else at the first in-play tick.
+                const next = live ? this.skipBehind(pos) : 0;
                 const r = this.sp.start(this.practice, {
                     state: live ? 'running' : 'armed', ticks: 0, prev: live ? [+pos[0], +pos[1], +pos[2]] : null, next, armedTicks: 0,
                     t0Perf: live ? performance.now() : null,
@@ -2553,6 +2561,8 @@
                     r.state = 'running';
                     r.prev = cur;
                     r.t0Perf = performance.now();
+                    r.next = this.skipBehind(cur);
+                    this.sp.skipTo(r.next);
                     r.log.start = { pos: cur, yaw: hud.look ? hud.look[0] : null };
                     this.renderTimer();
                     return;

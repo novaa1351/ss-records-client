@@ -139,7 +139,7 @@ class FakeGame {
         while (this.ran < due) {
             this.ran++;
             if (this.removing) { this.removing = false; this.inPlay = false; }
-            if (this.pending) { this.pending = false; this.inPlay = true; continue; }
+            if (this.pending) { this.pos = this.pending; this.pending = false; this.inPlay = true; continue; }
             if (this.inPlay && this.mover.length) this.pos = this.mover.shift();
         }
     }
@@ -149,9 +149,12 @@ class FakeGame {
         this.calls.push(t);
         if (t === 'respawn' && this.start) {
             this.removing = false;
-            if (this.lazy && !this.inPlay) this.pending = true; else this.inPlay = true;
             const s = this.start;
-            this.pos = [s.x + 0.5, +(s.y - 0.32).toFixed(6), s.z + 0.5];
+            const spawnPos = [s.x + 0.5, +(s.y - 0.32).toFixed(6), s.z + 0.5];
+            // From the menu (out of play) the respawn lands on the next tick: until then
+            // the HUD still has where we were. In play (Reset Run) it's immediate.
+            if (this.lazy && !this.inPlay) { this.pending = spawnPos; }
+            else { this.inPlay = true; this.pos = spawnPos; }
             this.look = [s.yaw, 0];
             this.mover = [];
         } else if (t === 'removeFromPlay') {
@@ -165,7 +168,7 @@ class FakeGame {
     events() { const s = JSON.stringify(this.ev); this.ev = []; return s; }
     // Queue one position per tick along straight legs, `step` blocks apart (like walking).
     walk(legs, step = 0.1) {
-        let from = this.mover.length ? this.mover[this.mover.length - 1] : this.pos;
+        let from = this.mover.length ? this.mover[this.mover.length - 1] : (this.pending || this.pos);
         for (const [x, y, z] of legs) {
             const d = Math.hypot(x - from[0], y - from[1], z - from[2]), n = Math.max(1, Math.ceil(d / step));
             for (let i = 1; i <= n; i++) this.mover.push([from[0] + (x - from[0]) * i / n, from[1] + (y - from[1]) * i / n, from[2] + (z - from[2]) * i / n]);
