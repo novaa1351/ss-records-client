@@ -21,7 +21,7 @@
  * ["frame", id, dtMs, eventsJson, hudJson, rosterJson, frames]. Nothing is patched in
  * the game's code.
  *
- * Offline parkour (Create Private Game, when "Offline private games" is on)
+ * Offline parkour (Create Private Game, when Settings → stopwatch tab → "Offline private games" is on)
  *  - Create Private Game reloads into the map editor's test mode (?testMap&x&y&z&yaw),
  *    which never connects to a server. The map and lightmap are served to it in place
  *    of localStorage's `mapBackup` / `lightmap`, straight from the real map files.
@@ -78,9 +78,7 @@
     const RUNS_PREFIX = 'ssrRuns:';         // recent run logs, per map file / 'public'
     const RUNS_MAX = 100;
 
-    const SETTING_ID = 'ssoOffline';
-    const SETTING_LOC = 'sso_settings_offline';
-    const SETTING_LABEL = 'Offline private games';
+    const SETTING_ID = 'ssoOffline';         // v2–3.5's row in the game's Settings → More options (removed now)
     const RESET_ID = 'ssoReset';            // v3.0's row in the game's Keybindings list (removed now)
 
     // This client's keybinds (Settings → the stopwatch tab). `code` is KeyboardEvent.code or
@@ -1314,14 +1312,12 @@
     function installSettingsToggle() {
         whenReady(() => window.extern && typeof extern.applyUiSettings === 'function' && window.vueData && vueData.settingsUi, () => {
             const ensure = () => {
-                const loc = vueData.loc;
-                if (loc && loc[SETTING_LOC] !== SETTING_LABEL) loc[SETTING_LOC] = SETTING_LABEL;
                 const ui = vueData.settingsUi;
+                // Older versions put "Offline private games" in the game's More options and Reset
+                // Run in its Keybindings; both live on our own tab now.
                 const misc = ui && ui.togglers && ui.togglers.misc;
-                if (misc && !misc.some(e => e.id === SETTING_ID)) {
-                    misc.push({ id: SETTING_ID, locKey: SETTING_LOC, value: pref(PREF_ENABLED, true) });
-                }
-                // v3.0 put Reset Run in the game's Keybindings list; it lives on our own tab now.
+                const oldToggle = misc ? misc.findIndex(e => e.id === SETTING_ID) : -1;
+                if (oldToggle >= 0) misc.splice(oldToggle, 1);
                 const keys = ui && ui.controls && ui.controls.keyboard && ui.controls.keyboard.game;
                 const old = keys ? keys.findIndex(e => e.id === RESET_ID) : -1;
                 if (old >= 0) keys.splice(old, 1);
@@ -1333,12 +1329,9 @@
             const origApply = extern.applyUiSettings;
             extern.applyUiSettings = function (settingsUi) {
                 try {
-                    const entry = settingsUi && settingsUi.togglers && settingsUi.togglers.misc &&
-                        settingsUi.togglers.misc.find(e => e.id === SETTING_ID);
-                    if (entry) setPref(PREF_ENABLED, !!entry.value);
                     if (bindTab.draft) saveBinds(bindTab.draft);   // Confirm saves our keybinds tab too
                     if (bindTab.recDraft) saveJSON(PREF_REC, bindTab.recDraft);   // …and its recording settings
-                    if (bindTab.uiDraft) saveJSON(PREF_UI, bindTab.uiDraft);       // …and the split timer look
+                    if (bindTab.uiDraft) saveUi(bindTab.uiDraft);                 // …and the split timer / offline settings
                 } catch (e) { warn('applyUi', 'could not read our settings', e); }
                 return origApply.apply(this, arguments);
             };
@@ -1362,7 +1355,16 @@
         const u = { ...UI_DEFAULTS, ...(loadJSON(PREF_UI, null) || {}) };
         const n = Number(u.titleSize);
         u.titleSize = isFinite(n) ? Math.min(TITLE_SIZE.max, Math.max(TITLE_SIZE.min, n)) : UI_DEFAULTS.titleSize;
+        delete u.offline;
         return u;
+    }
+    // The Settings tab edits these together with "Offline private games" (kept under its
+    // old key, so a player's choice carries over).
+    const uiDraftNow = () => ({ ...uiSettings(), offline: pref(PREF_ENABLED, true) });
+    function saveUi(d) {
+        const { offline, ...ui } = d;
+        saveJSON(PREF_UI, ui);
+        setPref(PREF_ENABLED, offline !== false);
     }
 
     const PREF_REC = 'ssrRec';
@@ -1885,6 +1887,8 @@
         function renderUi() {
             const input = document.querySelector('#settings_ssr input[data-ui="titleSize"]');
             if (input && bindTab.uiDraft && document.activeElement !== input) input.value = bindTab.uiDraft.titleSize;
+            const off = document.querySelector('#settings_ssr input[data-ui="offline"]');
+            if (off && bindTab.uiDraft) off.checked = bindTab.uiDraft.offline !== false;
         }
         function renderRecStatus() {
             const el = document.querySelector('#settings_ssr .ssr-rec-status');
@@ -1908,6 +1912,7 @@
         }
         function onRecChange(e) {
             const u = e.target && e.target.dataset && e.target.dataset.ui;
+            if (u === 'offline' && bindTab.uiDraft) { bindTab.uiDraft.offline = e.target.checked; sound('ui_onchange'); return; }
             if (u && bindTab.uiDraft) {
                 const n = Number(e.target.value);
                 bindTab.uiDraft[u] = isFinite(n) && e.target.value !== '' ? Math.min(TITLE_SIZE.max, Math.max(TITLE_SIZE.min, n)) : UI_DEFAULTS[u];
@@ -1958,6 +1963,9 @@
                     '<div class="settings-span-2"><h3 class="h-short">Records Client</h3><div class="ssr-list"></div>' +
                     '<h3 class="h-short ssr-sub">Split Timer</h3><label class="ssr-ui-row"><span class="label">Split name size</span>' +
                     `<input type="number" class="ssr-num" data-ui="titleSize" min="${TITLE_SIZE.min}" max="${TITLE_SIZE.max}" step="0.5"><span class="label">px</span></label>` +
+                    '<h3 class="h-short ssr-sub">Offline Parkour</h3>' +
+                    '<label class="ss_checkbox label">Offline private games<input type="checkbox" data-ui="offline"><span class="checkmark"></span></label>' +
+                    '<p class="ssr-note text_blue8">Create Private Game plays the map on your own computer: no server, no lag, with the run timer and splits.</p>' +
                     '<p class="ssr-note text_blue8"><b>Reset Run</b>, <b>Real Start</b> and <b>Practice Spawn</b> work in offline games while you play; the others work everywhere, and in the menus too on an F-key. ' +
                     'A key does one thing: binding it here takes it from the game\'s keybindings, and the other way round.</p></div>' +
                     '<div class="f_col ssr-rec"><h3 class="h-short">Recording</h3><div class="ssr-rec-body"></div></div>';
@@ -1978,8 +1986,8 @@
                     saveBinds(bindTab.draft);
                     bindTab.recDraft = { ...REC_DEFAULTS };
                     saveJSON(PREF_REC, bindTab.recDraft);
-                    bindTab.uiDraft = { ...UI_DEFAULTS };
-                    saveJSON(PREF_UI, bindTab.uiDraft);
+                    bindTab.uiDraft = { ...UI_DEFAULTS, offline: true };
+                    saveUi(bindTab.uiDraft);
                     renderRows();
                     renderRec();
                     renderUi();
@@ -1997,7 +2005,7 @@
             if (!bindTab.draft) {
                 bindTab.draft = savedBinds();
                 bindTab.recDraft = recSettings();
-                bindTab.uiDraft = uiSettings();
+                bindTab.uiDraft = uiDraftNow();
                 dropGameConflicts(bindTab.draft, gameList());
                 renderRows();
                 renderRec();
@@ -2218,7 +2226,7 @@
                 }
                 return origPlay.apply(this, arguments);
             };
-            log(`v${VERSION} ready – offline private games ${pref(PREF_ENABLED, true) ? 'ON' : 'OFF'} (Settings → More options)`);
+            log(`v${VERSION} ready – offline private games ${pref(PREF_ENABLED, true) ? 'ON' : 'OFF'} (Settings → stopwatch tab)`);
         });
     }
 

@@ -67,7 +67,7 @@ const { load, newGame, frames, mapJson, assert, done } = require('./harness');
     // ---------------- Settings: Confirm saves the tab's draft; v3.0's row leaves the game's list
     {
         const settingsUi = {
-            togglers: { misc: [] },
+            togglers: { misc: [{ id: 'ssoOffline', locKey: 'sso_settings_offline', value: true }] },
             controls: { keyboard: { game: [{ id: 'up', side: 'left', value: { code: 'KeyW', label: 'W' } }, { id: 'ssoReset', side: 'left', value: { code: 'MOUSE 4', label: 'MOUSE 4' } }] } },
         };
         let applied = 0;
@@ -76,12 +76,17 @@ const { load, newGame, frames, mapJson, assert, done } = require('./harness');
         const env = load({ globals: { extern, vueData } });
         env.runIntervals();
         assert(!settingsUi.controls.keyboard.game.some(e => e.id === 'ssoReset'), "Reset Run is no longer in the game's Keybindings list");
-        assert(settingsUi.togglers.misc.some(e => e.id === 'ssoOffline'), '"Offline private games" checkbox still added');
+        assert(!settingsUi.togglers.misc.some(e => e.id === 'ssoOffline'), '"Offline private games" left the game\'s More options (it is on our tab now)');
         const { bindTab } = env.win.__ssr;
         bindTab.draft = env.win.__ssr.savedBinds();
         bindTab.draft.reset = { code: 'KeyR', label: 'R' };
         extern.applyUiSettings(settingsUi, {});
         assert(applied === 1 && JSON.parse(env.store.ssrKeys).reset.code === 'KeyR', 'Confirm saves our keybinds along with the game settings');
+        bindTab.uiDraft = { titleSize: 16, offline: false };
+        extern.applyUiSettings(settingsUi, {});
+        assert(env.store.ssoEnabled === '0' && JSON.parse(env.store.ssrUi).titleSize === 16 && !('offline' in JSON.parse(env.store.ssrUi)),
+            'Confirm saves "Offline private games" (under its old key) and the split name size');
+        bindTab.uiDraft = null;
         bindTab.draft = null;
         extern.applyUiSettings(settingsUi, {});
         assert(JSON.parse(env.store.ssrKeys).reset.code === 'KeyR', 'without the popup draft, nothing of ours changes');

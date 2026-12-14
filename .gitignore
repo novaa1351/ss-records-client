@@ -4,3 +4,5 @@
 dev/
 # Probe reports
 ss-probe-*.json
+# Session kickoff prompts (local notes, not part of the script)
+*-kickoff.md

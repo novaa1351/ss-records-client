@@ -16,7 +16,7 @@ Version 3 replaces *Shell Shockers Parkour Mod* (v2) for the game's new engine. 
 
 ## Offline parkour
 
-- Settings → More options → **Offline private games** turns offline mode on or off. It's on by default.
+- **Settings → the stopwatch tab → Offline Parkour → Offline private games** turns offline mode on or off. It's on by default.
 - **Create Private Game** → pick a map → **Create Game**. The map loads locally; click **Play** to start.
 - You're the only player. Movement, jumping, ladders and jump pads work exactly as online.
 
